@@ -1,5 +1,16 @@
 // Hourglass · three.js r128, classic script. One active space per renderer.
-// Dispose an asset to detach it. Shared GPU resources live until space.dispose().
+// Call space.update(dt,camera) and each animated asset's update(dt,camera)
+// once per frame (seconds). Dispose an asset to detach it. Reuse the same
+// space across scene rebuilds. Only dispose space at renderer teardown.
+//
+// Sphere: pass a stable id (string/number) in the factory options. Use
+// setAreaMix({interests:6, financial:3, mental:1}) with weights or counts.
+// Neuron / Note: setArea(primary, secondary?) uses the keys in HG.areas.
+// Note: scale the root by 5.5. setAnchor takes a Note-local road point.
+// setPages shows up to six sheets. The host owns the actual page count.
+// Expressway: createHighway for each entry in .laneCurves separately.
+// Curves are sampled on construction. After editing a curve, call its
+// updateArcLengths() before rebuilding. Ship is suitable for an XY overlay.
 (function (T) {
 'use strict';
 const HG = window.HG = {}, V = T.Vector3, gold = 0xe2b764, blue = 0x8fa6bd;
@@ -226,6 +237,7 @@ HG.createSpace=function(renderer,scene,{quality='medium'}={}){
       target.dispose();env.dispose();
       for(const item of cache.values())item.dispose();
       cache.clear();
+      for(const item of routes.values())item.geo.dispose();routes.clear();
       for(const item of labels.values())item.dispose();
       labels.clear();
     }
@@ -419,65 +431,151 @@ HG.createLabel=function(text,{size=16,color='#8fa6bd'}={}){
   m.frustumCulled=false;
   return m;
 };
-const dodeca=()=>shared('dodeca',()=>new T.DodecahedronGeometry(1));
-HG.createSphere=function({stage='musing',radius,dormant=false}){
-  if(stage!=='musing')throw Error('Phase 2 includes the musing stage');
-  const g=group('Sphere:'+stage),s=new T.Vector4(0,0,0,+dormant);
-  const body=bind(add(g,dodeca(),shader('crystal',`
-    void main(){
-      vec3 eye=normalize(cameraPosition-w),light=normalize(keyPos-w);
-      vec3 normal=normalize(cross(dFdx(w),dFdy(w)));
-      float incidence=max(0.,dot(normal,eye));
-      float fres=pow(1.-incidence,3.);
-      vec3 ray=refract(-eye,normal,.68);
-      vec3 back=reflect(ray,normalize(p+ray*1.55));
-      vec3 refl=textureCube(skyMap,reflect(-eye,normal)).rgb;
-      vec3 through=textureCube(skyMap,back).rgb;
-      float sun=max(0.,dot(light,normal));
-      float cloud=fb(4.*p+ray*2.);
-      float internal=pow(max(0.,dot(light,back)),8.);
-      float f=.055+sun*.55+.14*cloud+fres*.53+internal*.5;
-      vec3 c=vec3(.26,.42,.65)*f*f+refl*refl*(.25+fres)+through*through*.58;
-      c+=vec3(.86,.76,.57)*pow(max(dot(reflect(-eye,normal),light),0.),30.);
-      c=mix(c,vec3(dot(c,vec3(.2,.7,.1)))*.43,state.w);
-      float haze=1.-exp(-max(0.,length(cameraPosition-w)-6000.)*.000015);
-      gl_FragColor=vec4(mix(c*(1.+state.x*.5),vec3(.021,.032,.05),haze),1.-state.y*.9);
-    `,{...blend,extensions:{derivatives:true}}),radius),s);
-  const transparent=body.material;
-  const solid=shared('solid',()=>{
-    const mat=new T.ShaderMaterial({vertexShader:transparent.vertexShader,fragmentShader:transparent.fragmentShader,extensions:transparent.extensions});
-    mat.uniforms=transparent.uniforms;
-    mat.transparent=false;mat.depthWrite=true;
-    mat.polygonOffset=true;mat.polygonOffsetFactor=1;mat.polygonOffsetUnits=1;
-    return mat;
+
+HG.areas=Object.freeze({financial:'#3ccf8e',physical:'#ff6b5e',mental:'#a283ff',
+  family:'#ff7eb3',social:'#4fc3f7',interests:'#ffa142'});
+HG.stages=Object.freeze(['unplaced','curiosity','knowledge','musing','idea','project','content','wisdom']);
+const areas=Object.keys(HG.areas);
+const linear=c=>new T.Color(c).convertSRGBToLinear();
+const colors=areas.map(a=>linear(HG.areas[a])),steel=linear(blue),sand=linear(gold);
+const tint=(a,fallback)=>colors[areas.indexOf(String(a).toLowerCase())]||fallback;
+function style(g,primary,secondary,dormant=false){
+  const data={state:new T.Vector4(),first:sand,second:sand};
+  g.setHover=v=>data.state.x=sat(v);
+  g.setDormant=v=>data.state.w=sat(v);
+  g.setArea=(a,b)=>{
+    data.first=tint(a,sand);data.second=tint(b,data.first);
+  };
+  g.setArea(primary,secondary);g.setDormant(dormant);
+  return data;
+}
+const pigments=`
+uniform vec3 first,second;
+vec3 fadeArea(vec3 c){
+  return mix(c,vec3(.022+.29*dot(c,vec3(.21,.72,.07))),state.w);
+}
+vec3 mineral(vec3 c,vec3 norm,float emission){
+  vec3 v=normalize(cameraPosition-w),l=normalize(keyPos-w);
+  float light=max(dot(norm,l),0.);
+  float rim=pow(1.-abs(dot(norm,v)),3.);
+  float grain=n(p*107.)-.5;
+  float shine=pow(max(0.,dot(norm,normalize(l+v))),13.);
+  vec3 col=c*(.22+.77*light+.1*grain+.22*rim+emission+state.x*.35);
+  return fadeArea(col+vec3(.065*shine+.017*rim));
+}
+`;
+// Uniform values belong to objects, programs and materials to the library.
+function paint(m,data){
+  const u=m.material.uniforms;
+  for(const k in data)if(!u[k])u[k]={value:data[k]};
+  m.onBeforeRender=(renderer,scene,camera)=>{
+    if(data.viewport!==undefined)data.viewport=renderer.domElement.height*camera.projectionMatrix.elements[5]*.5;
+    for(const k in data)u[k].value=data[k];
+    m.material.uniformsNeedUpdate=true;
+  };
+  return m;
+}
+function stageIndex(stage){
+  const i=HG.stages.indexOf(stage);
+  if(i<0)throw Error('Unknown stage '+stage);
+  return i;
+}
+function solid(i){
+  return shared('solid'+i,()=>{
+    if(i===7)return new T.SphereGeometry(1,40,24);
+    if(i===1){
+      const b=new T.BoxGeometry(1,1,1).toNonIndexed(),r=2/Math.sqrt(3);
+      return b.scale(r,r,r);
+    }
+    // r128 divides edges into detail + 1 intervals.
+    const Kind=[T.TetrahedronGeometry,null,T.OctahedronGeometry,T.DodecahedronGeometry][i]||T.IcosahedronGeometry;
+    const geo=new Kind(1,i===5?3:i===6?7:0);
+    geo.computeVertexNormals();
+    return geo;
   });
-  body.material=solid;
-  const edges=visual(bind(add(g,shared('edges',()=>new T.EdgesGeometry(dodeca())),
-    shader('edge',`
+}
+// Latitude-dependent rotations preserve spherical area. A stable id sets the
+// axes and phases. Only the cumulative thresholds depend on the area counts.
+function seedFor(id){
+  let h=2166136261;
+  for(const ch of String(id))h=Math.imul(h^ch.charCodeAt(0),16777619);
+  const r=random(h);r();
+  return new V(r()*6.28,r()*6.28,r()*6.28);
+}
+const terrain=pigments+`
+uniform vec3 seed,palette[6];
+uniform float cuts[6],viewport,dominant;
+varying float pixels;
+vec2 turn(vec2 v,float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c)*v;}
+vec3 region(){
+  if(cuts[5]==0.||pixels<28.)return first;
+  vec3 d=normalize(p);
+  d.xy=turn(d.xy,seed.x);
+  d.yz=turn(d.yz,seed.y+.68*sin(d.x*4.+seed.z));
+  d.xz=turn(d.xz,seed.z+.46*sin(d.y*6.+seed.x));
+  d.xy=turn(d.xy,.21*sin(d.z*12.+seed.y));
+  d.yz=turn(d.yz,.095*sin(d.x*21.+seed.z));
+  d.xy=turn(d.xy,.038*sin(d.z*45.+seed.y));
+  // Compress minor regions at a distance without ever averaging pigments.
+  float q=abs(d.y);
+  float coverage=smoothstep(28.,56.,pixels);
+  vec3 c=first;
+  for(int i=5;i>=0;i--)if(q<mix(step(dominant,float(i)),cuts[i],coverage))c=palette[i];
+  return c;
+}
+`;
+const terrainVS='varying float pixels;uniform float viewport;'+vertex.replace('p=position;',`
+  pixels=viewport*length(modelMatrix[0].xyz)/max(1.,length(cameraPosition-modelMatrix[3].xyz));
+  p=position;`);
+HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,title}={}){
+  const i=stageIndex(stage),g=group('Sphere:'+stage),geo=solid(i);
+  const data=style(g,null,null,dormant);
+  Object.assign(data,{seed:seedFor(id),cuts:new Float32Array(6),palette:colors,viewport:0,dominant:0});
+  g.setAreaMix=(weights={})=>{
+    let sum=0,best=0;
+    data.first=steel;
+    areas.forEach((key,j)=>{
+      const weight=Math.max(0,Number(weights[key])||0);
+      if(weight>best){best=weight;data.dominant=j;data.first=colors[j];}
+      data.cuts[j]=sum+=weight;
+    });
+    if(sum)for(let j=0;j<6;j++)data.cuts[j]/=sum;
+  };
+  g.setAreaMix(mix);
+  function surface(near){
+    return shader('mineral'+near,terrain+`
+      void main(){
+        vec3 c=mineral(region(),normalize(N),.04);
+        gl_FragColor=vec4(c,1.-.93*state.y);
+    `,{toneMapped:false,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1,...(near?blend:{})},terrainVS);
+  }
+  const opaque=surface(false),clear=surface(true);
+  const body=paint(add(g,geo,opaque,radius),data);
+  const outline=shared('wire'+i,()=>i===7?new T.WireframeGeometry(new T.SphereGeometry(1,20,12)):new T.EdgesGeometry(geo));
+  const lines=visual(paint(add(g,outline,shader('seams',terrain+`
     void main(){
-      float k=max(0.,dot(normalize(w-keyPos),-normalize(p)));
-      gl_FragColor=vec4(vec3(.42,.63,.91),(.29+.45*state.y+.27*state.x+.22*k)*(1.-.57*state.w));
-    `,{...blend,side:T.DoubleSide}),radius,T.LineSegments),s));
-  edges.renderOrder=4;
-  g.setHover=v=>s.x=sat(v);
-  g.setNear=v=>{s.y=sat(v);body.material=s.y>0?transparent:solid;};
-  g.setInside=v=>{body.visible=!v;s.z=+v;};
-  g.setDormant=v=>s.w=+v;
+      float k=max(0.,dot(normalize(keyPos-w),normalize(N)));
+      vec3 c=fadeArea(region()*(1.+.45*k)+vec3(.18+.13*k));
+      gl_FragColor=vec4(c,max(state.z,.48+.45*state.y+.25*state.x));
+    `,blend,terrainVS.replace('normal);','normalize(position));')),radius,T.LineSegments),data));
+  lines.renderOrder=4;
+  function refresh(){lines.visible=i<7||!body.visible||data.state.y>.05;}
+  g.setNear=v=>{data.state.y=sat(v);body.material=data.state.y?clear:opaque;refresh();};
+  g.setInside=v=>{body.visible=!v;data.state.z=+v;refresh();};
   g.setTitle=text=>{
     if(g.label)g.remove(g.label);
-    g.label=HG.createLabel(text);
-    g.label.position.y=radius*1.12;g.add(g.label);
+    g.label=HG.createLabel(text);g.label.position.y=radius*1.12;g.add(g.label);
   };
-  g.setTitle('Musing');
+  g.setTitle(title||stage[0].toUpperCase()+stage.slice(1));refresh();
   return g;
 };
 // Group coplanar triangles into pentagons, sort their corners and raise one tip each.
-function stellate(){
-  const faces=new Map(),pos=dodeca().attributes.position;
+function stellate(iStage){
+  const faces=new Map(),pos=solid(iStage).attributes.position;
   const read=i=>new V().fromBufferAttribute(pos,i);
   for(let i=0;i<pos.count;i+=3){
     const tri=[read(i),read(i+1),read(i+2)],normal=T.Triangle.getNormal(...tri,new V());
-    const key=normal.toArray().map(x=>Math.round(x*100)).join();
+    const key=normal.toArray().map(x=>Math.round(x*10000)).join();
     if(!faces.has(key))faces.set(key,{normal,corners:[]});
     const list=faces.get(key).corners;
     for(const v of tri)if(!list.some(a=>a.distanceTo(v)<.001))list.push(v);
@@ -490,7 +588,7 @@ function stellate(){
     corners.sort((u,v)=>angle(u)-angle(v));
     for(let j=0;j<corners.length;j++){
       for(const q of [corners[j],corners[(j+1)%corners.length]])
-        a.push(...q.clone().divideScalar(center.length()+.7).toArray());
+        a.push(...q.clone().divideScalar(center.length()+[0,.95,.85,.7,.62,.4,.24][iStage]).toArray());
       a.push(...normal.toArray());tip.push(0,0,1);
     }
   }
@@ -499,65 +597,278 @@ function stellate(){
   geo.setAttribute('tip',new T.Float32BufferAttribute(tip,1));geo.computeVertexNormals();
   return geo;
 }
-HG.createNeuron=function({stage='musing'}={}){
-  if(stage!=='musing')throw Error('Phase 2 includes the musing stage');
-  const g=group('Neuron:'+stage),s=new T.Vector4();
-  const star=bind(add(g,shared('star',stellate),shader('starMetal',`
+HG.createNeuron=function({stage='musing',primary,secondary,dormant}={}){
+  const i=stageIndex(stage),g=group('Neuron:'+stage),data=style(g,primary,secondary,dormant);
+  const orb=i===7,wire=i===0;
+  const geo=orb?solid(7):shared('spikes'+(i||1),()=>stellate(i||1));
+  const shape=wire?shared('wireStar',()=>new T.EdgesGeometry(geo)):geo;
+  const vs=wire?'height=smoothstep(.55,1.,length(position));':orb?'height=0.;':'height=tip;';
+  const star=paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),pigments+`
     varying float height;
     void main(){
-      vec3 l=normalize(keyPos-w),e=normalize(cameraPosition-w),r=reflect(-e,N);
-      vec3 env=textureCube(skyMap,r).rgb;
-      float f=.075+.65*max(dot(l,N),0.)+pow(height,4.)*(1.8+state.x)
-        +pow(max(dot(r,l),0.),24.)+state.x*.23;
-      gl_FragColor=vec4(vec3(1.,.58,.15)*f+env*env,1.);
-    `,{},'attribute float tip; varying float height;'+vertex.replace('p=position;','height=tip;p=position;'))),s);
-  const active=pulse(g,s,1.13);active.visible=false;
-  halo(g,1.8,s);
-  g.setActive=v=>active.visible=!!v;
-  g.setHover=v=>s.x=sat(v);
-  g.update=dt=>star.rotation.y+=.18*dt;
-  return g;
-};
-HG.createNote=function(){
-  const g=group('Note'),s=new T.Vector4();
-  const planet=bind(add(g,shared('planet',()=>new T.SphereGeometry(1,36,24)),shader('bands',`
-    uniform mat4 modelMatrix;
-    void main(){
-      vec3 l=normalize(keyPos-w),v=normalize(cameraPosition-w);
-      float h=p.y+.035*fb(p*6.);
-      float bands=.36+.46*n(vec3(h*22.,0.,0.))+.23*n(vec3(h*145.,2.,0.));
-      float rim=pow(max(0.,1.-dot(v,normalize(N))),3.);
-
-      vec3 axis=normalize(modelMatrix[1].xyz);
-      float t=-p.y/(dot(axis,l)+.00001);
-      float r=length(normalize(N)+l*t);
-      float shadow=step(0.,t)*smoothstep(1.43,1.47,r)*(1.-smoothstep(1.8,1.84,r));
-      float lum=.105+max(dot(normalize(N),l),0.)*(1.-.48*shadow)+state.x*.33;
-      vec3 c=vec3(1.,.61,.22)*bands*lum+rim*vec3(.32,.21,.09);
-      gl_FragColor=vec4(c,1.);
-    `)),s);
-  const rings=bind(add(g,shared('annulus',()=>new T.RingGeometry(8/5.5,10/5.5,112)),
-    shader('ice',`
-    uniform mat4 modelMatrix;
+      vec3 c=mix(first,second,smoothstep(.44,.57,height));
+      gl_FragColor=vec4(${wire?'fadeArea(c*(1.2+state.x))':'mineral(c,normalize(N),.13+.78*height*height)'},1.);
+  `,{toneMapped:false},'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')),
+  1,wire?T.LineSegments:T.Mesh),data);
+  if(orb)visual(paint(add(g,quad(),shader('wisdomHalo',pigments+`
     void main(){
       float r=length(p);
-      vec3 l=normalize(keyPos-w),q=w-(modelMatrix[3].xyz);
-      float shadow=smoothstep(.93,1.,length(cross(l,q))/length(modelMatrix[0].xyz));
-      float f=.36+.52*n(vec3(r*112.,0.,0.));
-      f*=smoothstep(.009,.018,abs(r-1.68));
-      gl_FragColor=vec4(vec3(1.,.63,.26)*(.26+.58*max(shadow,step(0.,dot(q,l)))+state.x*.23),f);
-    `,{...blend,side:T.DoubleSide})),s);
-  rings.rotation.x=-Math.PI/2;
+      gl_FragColor=vec4(fadeArea(second),.76*exp(-max(0.,r-.55)*8.)*(1.-smoothstep(.84,1.,r)));
+  `,glow,billboard),1.8),data));
+  const active=pulse(g,data.state,1.14);active.rotation.x+=.92;active.visible=false;
+  g.setActive=v=>active.visible=!!v;
+  g.update=dt=>star.rotation.y+=dt*.18;
+  return g;
+};
+
+// Merge small rigid pieces once. The part attribute selects a finish in one draw.
+function assembly(build){
+  const xyz=[],norm=[],part=[];
+  build((geo,id,x=0,y=0,z=0,rot=0)=>{
+    geo.rotateZ(rot);geo.translate(x,y,z);
+    const a=geo.attributes;
+    for(let i=0;i<(geo.index||a.position).count;i++){
+      const j=geo.index?geo.index.getX(i):i;
+      for(const [dst,src] of [[xyz,a.position],[norm,a.normal]])dst.push(src.getX(j),src.getY(j),src.getZ(j));
+      part.push(id);
+    }
+    geo.dispose();
+  });
+  const geo=new T.BufferGeometry();
+  for(const [name,array,size] of [['position',xyz,3],['normal',norm,3],['part',part,1]])
+    geo.setAttribute(name,new T.Float32BufferAttribute(array,size));
+  return geo;
+}
+const partVS='attribute float part; varying float finish;'+vertex.replace('p=position;','finish=part;p=position;');
+function stationery(count){
+  return shared('pages'+count,()=>assembly(piece=>{
+    for(let j=count-1;j>=0;j--){
+      const path=new T.Shape();
+      path.moveTo(-.5,-.74);path.lineTo(.5,-.74);path.quadraticCurveTo(.64,-.74,.64,-.6);
+      path.lineTo(.64,.6);path.quadraticCurveTo(.64,.74,.5,.74);
+      path.lineTo(-.5,.74);path.quadraticCurveTo(-.64,.74,-.64,.6);
+      path.lineTo(-.64,-.6);path.quadraticCurveTo(-.64,-.74,-.5,-.74);
+      piece(new T.ExtrudeGeometry(path,{depth:.055,curveSegments:2,bevelEnabled:false}),j?1:0,.052*j,-.061*j,-.1*j,-.047*j);
+    }
+    for(let j=0;j<4;j++){
+      const width=[.5,.92,.85,.64][j];
+      piece(new T.BoxGeometry(width,j?.048:.089,.015),2,-.46+width/2,.35-j*.22,.06);
+    }
+    piece(new T.TorusGeometry(.174,.042,6,22).rotateY(.83),3,-.32,.75,.025);
+  }));
+}
+function stack(n){return stationery(Math.min(6,Math.max(1,Math.floor(n)||1)));}
+HG.createNote=function({primary,secondary,pages=1,dormant}={}){
+  const g=group('Note'),data=style(g,primary,secondary,dormant);
+  const card=paint(add(g,stack(pages),shader('paper',pigments+`
+    varying float finish;
+    void main(){
+      vec3 c=finish<.5?first:finish<1.5?second*.64:finish<2.5?first*.058:second+.28;
+      vec3 normal=normalize(N);
+      float light=.65+.33*max(0.,dot(normal,normalize(keyPos-w)))+.14*normal.y;
+      light+=.14*p.y-.08*p.x;
+      if(finish>2.5)light+=pow(abs(normal.z),8.);
+      gl_FragColor=vec4(fadeArea(c*(light+.38*state.x)),1.);
+  `,{toneMapped:false},partVS)),data);
+  g.setPages=n=>card.geometry=stack(n);
+
   const down=new V(0,-1,0);
-  const tetherGeo=shared('threadGeo',()=>new T.BufferGeometry().setFromPoints([new V(),down]));
-  g.tether=visual(add(g,tetherGeo,shared('thread',()=>new T.LineBasicMaterial({...blend,color:gold,opacity:.43})),1,T.Line));
-  g.tether.scale.y=2.7;
+  g.tether=visual(add(g,shared('threadGeo',()=>new T.BufferGeometry().setFromPoints([new V(),down])),
+    shared('thread',()=>new T.LineBasicMaterial({...blend,color:blue,opacity:.6})),1,T.Line));
   g.setAnchor=local=>{
-    g.tether.scale.y=local.length();
+    g.tether.position.copy(local).setLength(Math.min(.71,local.length()));
+    g.tether.scale.y=Math.max(0,local.length()-.71);
     g.tether.quaternion.setFromUnitVectors(down,local.clone().normalize());
   };
-  g.setHover=v=>s.x=sat(v);
-  g.update=dt=>planet.rotation.y+=dt*.09;
+  g.setAnchor(new V(0,-2.7,0));
+  g.update=(dt,camera)=>{
+    if(!camera)return;
+    if(g.parent)g.parent.getWorldQuaternion(card.quaternion).invert();
+    else card.quaternion.identity();
+    card.quaternion.multiply(camera.getWorldQuaternion(tempQ));
+    card.quaternion.premultiply(tempQ.copy(g.quaternion).invert());
+    card.rotateY(-.29);card.rotateX(.14);card.rotateZ(.075);
+  };
+  return g;
+};
+const tempQ=new T.Quaternion();
+
+// Curve buffers are private to a route. Cache recent routes across scene
+// rebuilds, but never evict a buffer while a live object is using it.
+const routes=new Map();
+function route(g,key,curve,build){
+  const samples=curve.getSpacedPoints(32);
+  const id=key+':'+samples.map(v=>v.toArray().join()).join('/');
+  let item=routes.get(id);
+  if(!item){
+    item={geo:build(samples),refs:0};routes.set(id,item);
+  }
+  item.refs++;
+  const detach=g.dispose;
+  let released=false;
+  g.dispose=()=>{
+    if(!released){released=true;item.refs--;}
+    detach();
+    if(routes.size>512)for(const [k,v] of routes){
+      if(!v.refs){v.geo.dispose();routes.delete(k);}
+      if(routes.size<=512)break;
+    }
+  };
+  return item.geo;
+}
+function roadState(g,dim){
+  const data=style(g);
+  data.first=data.second=sand;
+  g.setDim=g.setDormant=v=>data.state.w=sat(v);
+  g.setDim(dim||0);
+  g.setHighlight=g.setHover;
+  g.update=dt=>data.state.y=(data.state.y+dt)%1000;
+  return data;
+}
+const tubeVS='varying vec2 road;'+vertex.replace('p=position;',`
+  road=uv;
+  vec3 point=position+normal*state.x*state.z*.19;
+  p=position;`).replace('vec4(position,','vec4(point,');
+HG.createHighway=function(curve,{radius=1.4,kept=true}={}){
+  if(!kept)return HG.createSuggestedHighway(curve);
+  const g=group('Highway:kept'),data=roadState(g);
+  data.state.z=radius;data.distance=curve.getLength();
+  const geo=route(g,'tube'+radius,curve,()=>new T.TubeGeometry(curve,32,radius,7,false));
+  const mat=shader('road',pigments+`
+    varying vec2 road;uniform float distance;
+    void main(){
+      float dash=1.-smoothstep(.065,.15,abs(fract(road.x*max(3.,distance/27.)-state.y*.83)-.5));
+      float edge=abs(dot(normalize(N),normalize(cameraPosition-w)));
+      vec3 c=mix(vec3(.77,.43,.105),first,1.-smoothstep(.0,.14,road.x));
+      c=mix(c,second,smoothstep(.86,1.,road.x));
+      gl_FragColor=vec4(fadeArea(c*(.28+.75*edge+dash*2.3+state.x)),1.);
+  `,{},'uniform vec4 state;'+tubeVS);
+  paint(add(g,geo,mat),data);
+  return g;
+};
+function dotted(curve,beam){
+  const g=group(beam?'GatewayBeam':'Highway:suggested'),data=roadState(g);
+  const geo=route(g,beam?'beam':'dots',curve,()=>{
+    const count=Math.max(8,Math.min(2000,Math.ceil(curve.getLength()/(beam?30:5))));
+    const geometry=new T.BufferGeometry().setFromPoints(curve.getSpacedPoints(count));
+    if(beam)geometry.setAttribute('along',new T.Float32BufferAttribute(Array.from({length:count+1},(_,i)=>i),1));
+    return geometry;
+  });
+  const mat=beam?shader('beam',pigments+`
+    varying float t;
+    void main(){
+      gl_FragColor=vec4(fadeArea(vec3(1.,.6,.18)),.72*step(.46,fract(t*.5-state.y*.29)));
+  `,blend,'attribute float along;varying float t;'+vertex.replace('p=position;','t=along;p=position;')):
+    shader('suggest',pigments+`
+      void main(){
+        gl_FragColor=vec4(fadeArea(vec3(.29,.44,.63)),1.-smoothstep(.32,.5,length(gl_PointCoord-.5)));
+    `,blend,'uniform vec4 state;'+vertex.replace('p=position;','gl_PointSize=3.+state.x;p=position;'));
+  paint(add(g,geo,mat,1,beam?T.Line:T.Points),data);
+  return g;
+}
+HG.createSuggestedHighway=curve=>dotted(curve,false);
+HG.createGatewayBeam=curve=>dotted(curve,true);
+
+HG.createExpressway=function(curve,{lanes=1,halfWidth=8*lanes+10,dim=false}={}){
+  const g=group('Expressway'),data=roadState(g,dim);
+  const frames=curve.computeFrenetFrames(48,false),points=curve.getSpacedPoints(48);
+  // Offset in the transported cross-section, with +Y up at a horizontal entrance.
+  const t=frames.tangents[0],lateral=new V().crossVectors(t,new V(0,1,0));
+  if(lateral.lengthSq()<.001)lateral.copy(frames.normals[0]);
+  lateral.normalize();
+  const a=lateral.dot(frames.normals[0]),b=lateral.dot(frames.binormals[0]);
+  function offset(x){
+    return new T.CatmullRomCurve3(points.map((p,i)=>p.clone()
+      .addScaledVector(frames.normals[i],x*a).addScaledVector(frames.binormals[i],x*b)));
+  }
+  g.laneCurves=Array.from({length:lanes},(_,j)=>offset((j-(lanes-1)/2)*16));
+  const shell=route(g,'shell'+halfWidth,curve,()=>new T.TubeGeometry(curve,48,halfWidth,20,false));
+  paint(add(g,shell,shader('conduit',pigments+`
+    void main(){
+      float rim=pow(1.-abs(dot(normalize(N),normalize(cameraPosition-w))),2.);
+      gl_FragColor=vec4(fadeArea(vec3(.26,.43,.68)),(.12+.32*rim+.1*state.x)*(1.-.61*state.w));
+  `,{...blend,side:T.DoubleSide})),data);
+  for(const sign of [-1,1]){
+    const path=offset(sign*halfWidth);
+    const rail=route(g,'rail',path,()=>new T.TubeGeometry(path,48,.82,5));
+    paint(add(g,rail,shader('rail',pigments+`
+      void main(){
+        gl_FragColor=vec4(fadeArea(vec3(.43,.7,1.)*(1.+state.x)),1.-.6*state.w);
+    `,blend)),data);
+  }
+  return g;
+};
+function caption(g,text,y){
+  if(text){g.label=HG.createLabel(text,{size:15});g.label.position.y=y;g.add(g.label);}
+}
+// Frames and discs lie in XY. Aim local +Z down the connection.
+HG.createDoorway=function({width,height,label,dim=false,primary}){
+  const g=group('Doorway'),data=roadState(g,dim);
+  data.first=tint(primary,steel);
+  const bar=shared('bar',()=>new T.BoxGeometry());
+  const thickness=Math.min(width,height)*.054;
+  for(let i=0;i<4;i++){
+    const vertical=i<2,sign=i%2?1:-1;
+    const m=paint(add(g,bar,shader('frame',pigments+`
+      void main(){
+        vec3 c=abs(p.x)<.12||abs(p.y)<.12?first:vec3(.2,.31,.49);
+        gl_FragColor=vec4(mineral(c,normalize(N),.32),1.-.48*state.w);
+    `,blend)),data);
+    m.position.set(vertical?sign*width/2:0,vertical?0:sign*height/2,0);
+    m.scale.set(vertical?thickness:width+thickness,vertical?height:thickness,thickness*1.6);
+  }
+  caption(g,label?'→ '+label:'',height*.7);
+  return g;
+};
+HG.createGateway=function({radius=66,label,toSun=false}={}){
+  const g=group('Gateway'),data=roadState(g);
+  data.state.z=toSun?1:-1;
+  paint(add(g,shared('portal',()=>new T.TorusGeometry(1,.079,12,80)),shader('portalGold',pigments+`
+    void main(){
+      vec3 c=vec3(1.,.56,.13)*(.6+pow(abs(N.z),9.)+.35*N.y);
+      gl_FragColor=vec4(fadeArea(c),1.);
+  `),radius),data);
+  paint(add(g,shared('mouth',()=>new T.CircleGeometry(1,80)),shader('vortex',pigments+`
+    void main(){
+      float r=length(p.xy);
+      float a=atan(p.y,p.x)*state.z+log(r+.06)*3.4+state.y*.72;
+      vec3 q=vec3(cos(a),sin(a),r*4.+state.y*.28);
+      float f=fb(q*3.);
+      vec3 env=textureCube(skyMap,normalize(vec3(q.xy,1.-r))).rgb;
+      vec3 c=env*env+vec3(.13,.27,.49)*pow(f,2.)+vec3(1.,.53,.13)*(pow(f,5.)*6.+pow(r,12.));
+      gl_FragColor=vec4(fadeArea(c*smoothstep(.12,.44,r)),1.);
+  `,{side:T.DoubleSide}),radius),data);
+  const tick=g.update;g.update=dt=>tick(dt*(1-.8*data.state.w));
+  caption(g,label,radius*1.32);
+  return g;
+};
+// Local nose +Y and dorsal side +Z for a camera-facing cursor overlay.
+HG.createShip=function(){
+  const g=group('Ship'),data=style(g);
+  const geo=shared('craft',()=>assembly(piece=>{
+    piece(new T.CylinderGeometry(.045,.24,2.3,8),0);
+    piece(new T.ConeGeometry(.13,.64,8),2,0,.24,.124);
+    for(const sign of [-1,1]){
+      const wing=new T.Shape();
+      wing.moveTo(0,.55);wing.lineTo(sign*.91,-.89);wing.lineTo(0,-.67);wing.closePath();
+      piece(new T.ExtrudeGeometry(wing,{depth:.09,bevelEnabled:false}),1);
+    }
+    piece(new T.BoxGeometry(.075,.57,.36),1,0,-.77,.25);
+  }));
+  paint(add(g,geo,shader('hull',`
+    varying float finish;
+    void main(){
+      vec3 c=finish<.5?vec3(1.,.86,.59):finish<1.5?vec3(.27,.43,.67):vec3(.03,.06,.11);
+      gl_FragColor=vec4(c*(.7+.42*N.z+.33*N.x),1.);
+  `,{side:T.DoubleSide},partVS)),data);
+  const exhaust=visual(paint(add(g,quad(),shader('exhaust',`
+    void main(){
+      float f=max(0.,1.-length(p.xy));
+      gl_FragColor=vec4(vec3(1.,.61,.16),f*(.6+state.x));
+  `,glow)),data));
+  g.setBank=r=>g.rotation.y=r;
+  g.setThrust=v=>{data.state.x=sat(v);exhaust.scale.set(.36,.35+data.state.x*.82,1);exhaust.position.y=-1.2-.3*data.state.x;};
+  g.setThrust(0);g.update=dt=>{data.state.y+=dt;exhaust.scale.x=.36+.015*Math.sin(data.state.y*23);};
   return g;
 };
 })(window.THREE);
