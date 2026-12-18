@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hourglass · Asset explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sand:#e2b764;--steel:#8fa6bd;--line:#98b6d52e;--glass:rgba(10,14,21,.82)}
+body{margin:0;color:#e5e9ee;background:#0a0c10;font:13px Inter,system-ui,sans-serif;overflow:hidden}
+body:after{content:"";pointer-events:none;position:fixed;inset:0;background:radial-gradient(ellipse at center,transparent 52%,#03050742 100%)}
+.ui{z-index:1}
+canvas{display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+button,select,input{font:inherit;color:inherit;accent-color:var(--sand)}
+button{cursor:pointer;background:none;border:0;display:flex;align-items:center;justify-content:center;gap:9px;color:#afbdcd;border-radius:9px;padding:10px}
+button:hover{background:#8fa6bd19;color:#fff}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.glass{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(14px);border-radius:13px;box-shadow:0 6px 24px #0003}
+header,footer,nav,aside,#hud,#status{position:fixed}
+header,footer{left:3%;right:3%;display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+header{top:30px}header>*,footer>*{pointer-events:auto}
+.brand,.tools,.quality,.guide{display:flex;align-items:center}
+.brand{font:500 22px "Space Grotesk",system-ui,sans-serif;letter-spacing:-.8px;gap:12px}
+.brand svg{color:var(--sand);height:34px;width:28px;stroke-width:1.7}
+small,#kind{font:500 10px Inter,system-ui,sans-serif;text-transform:uppercase;letter-spacing:2px}
+.brand small{color:var(--steel);border-left:1px solid #8fa6bd55;padding:4px 0 4px 20px;margin-left:9px}
+.tools{gap:9px}.quality{padding:4px;margin-right:6px}
+.quality button{font-size:12px;padding:8px 14px}
+button.on{background:#e2b7641c;color:var(--sand);box-shadow:inset 0 0 0 1px #e2b76438}
+nav{bottom:74px;left:50%;transform:translateX(-50%);display:flex;padding:6px;gap:3px}
+nav button{padding:13px 17px;font-weight:500}
+nav svg{width:21px;height:21px;stroke-width:1.35}
+footer{bottom:23px;color:var(--steel);font-size:11px;letter-spacing:.25px}
+.guide{gap:9px}.guide svg{width:15px}.guide b{font-weight:400;color:#657285;margin:0 5px}
+#fps:before{content:"";display:inline-block;width:5px;height:5px;background:var(--sand);border-radius:50%;margin:0 8px 2px}
+aside{top:89px;right:3%;width:274px;padding:18px;max-height:calc(100dvh - 170px);overflow:auto}
+aside small{color:var(--sand)}aside label{display:flex;align-items:center;justify-content:space-between;margin:15px 0}
+aside input[type=range]{width:115px}aside button,select{width:100%;background:#899db316;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:8px}
+option{background:#0a0c10}
+#hud{pointer-events:none;filter:drop-shadow(0 2px 4px #000);color:var(--sand)}
+#hud svg{width:100px;height:70px;stroke-width:1;position:absolute;left:-13px;bottom:-13px}
+#hud div{position:absolute;left:96px;top:-82px;white-space:nowrap}
+#hud strong{display:block;color:#f2e6ce;font:500 21px "Space Grotesk",system-ui,sans-serif;margin:4px 0}
+#detail{font-size:12px;color:#b1becd}
+#status{left:50%;top:14%;transform:translateX(-50%);color:var(--sand)}
+[hidden],.clean .ui{display:none!important}
+@media(max-width:850px){
+.brand small,.guide b,.guide span{display:none}
+nav{bottom:50px}nav button{flex-direction:column;font-size:10px;padding:9px;gap:5px}
+header{top:15px}.brand{font-size:17px;gap:5px}.brand svg{width:21px}
+.quality button{padding:6px;font-size:10px}.tools{gap:3px}.tools>button{padding:7px}
+footer{bottom:12px}.guide{font-size:10px}#hud{display:none}
+}
+@media(max-width:430px){nav{width:96%;justify-content:space-between}nav button{padding:8px 4px}.quality{margin:0}.brand{font-size:15px}}
+</style>
+<div id="status">Preparing the sky…</div>
+<header class="ui">
+<div class="brand"><svg viewBox="0 0 28 34"><path d="M3 2h22M3 32h22M5 3c0 10 9 10 9 14S5 21 5 31M23 3c0 10-9 10-9 14s9 4 9 14"/><path d="M8 29l6-5 6 5zM9 10h10l-5 5z" fill="currentColor" stroke="none"/></svg>Hourglass<small>Asset explorer</small></div>
+<div class="tools">
+<div class="quality glass" aria-label="Quality"><button>Low</button><button>Medium</button><button>High</button></div>
+<button class="glass" id="pause" title="Pause or play (Space)" aria-label="Pause or play"></button>
+<button class="glass" id="settings" title="View controls" aria-label="View controls"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
+</div></header>
+<div class="ui" id="hud"><svg viewBox="0 0 100 70"><circle cx="13" cy="57" r="10"/><circle cx="13" cy="57" r="2" fill="currentColor"/><path d="M20 50L64 6h34"/></svg><div><span id="kind">Sphere</span><strong>Clinic</strong><span id="detail">Musing · 1 neuron</span></div></div>
+<aside class="glass ui" hidden><small>View controls</small>
+<select aria-label="Camera preset" id="preset"></select>
+<section></section>
+<button id="reset">Reset view</button><button id="copy">Copy view link</button>
+<button id="clean">Hide controls · H to restore</button>
+</aside>
+<nav class="glass ui" aria-label="Inspect asset"></nav>
+<footer class="ui"><div class="guide"><svg viewBox="0 0 16 22"><rect x="1" y="1" width="14" height="20" rx="7"/><path d="M8 5v4"/></svg>Drag to orbit <b>/</b><span>Scroll to zoom</span><b>/</b><span>Right drag to pan</span></div><div id="fps">Measuring</div></footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+if (!window.THREE || !THREE.OrbitControls) document.querySelector('#status').textContent='Unable to load three.js r128 or OrbitControls. Check CDN access.';
+</script>
+<script src="hourglass-assets.js"></script>
+<script>
+(()=>{
+'use strict';
+const $=q=>document.querySelector(q), T=THREE, V=T.Vector3;
+const renderer=new T.WebGLRenderer({antialias:true});
+document.body.append(renderer.domElement);
+const camera=new T.PerspectiveCamera(60,1,.5,140000), scene=new T.Scene();
+const orbit=new T.OrbitControls(camera,renderer.domElement);
+orbit.maxDistance=52000;orbit.minDistance=2;
+let space,sun,core,sphere,star,note,quality,paused=false,time=0,index=0;
+const mobile=matchMedia('(max-width: 680px), (pointer:coarse) and (max-height: 500px)').matches;
+const controls={}, defaults={Exposure:1,'Sun hover':0,'Sun inside':0,'Core hover':0,'Sphere hover':0,Near:0,Inside:false,Dormant:false,'Neuron hover':0,Active:false,'Note hover':0,Callout:true};
+const S=new V(3100,70,550), O=new V(), A=S.clone().add(new V(-25,0,0)), B=A.clone().add(new V(43,-5,0));
+const icons=[
+ '<circle cx="12" cy="12" r="4"/><ellipse cx="12" cy="12" rx="12" ry="5" transform="rotate(-35 12 12)"/>',
+ '<path d="M10 2l2 7 7 2-7 2-2 7-2-7-7-2 7-2zM19 2v5m-2.5-2.5h5M19 16v6m-3-3h6"/>',
+ '<circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+ '<path d="M5 2h14M5 22h14M6 3c0 6 6 7 6 9s-6 3-6 9M18 3c0 6-6 7-6 9s6 3 6 9M8 19l4-3 4 3"/>',
+ '<path d="M12 1l10 7-4 12H6L2 8zM12 6l6 4-2 6H8l-2-6zM12 1v5m6 4 4-2M6 10 2 8m4 12 2-4m8 0 2 4"/>',
+ '<path d="M12 1l2 7 7-3-4 7 4 7-7-3-2 7-2-7-7 3 4-7-4-7 7 3z"/>',
+ '<circle cx="12" cy="12" r="7"/><path d="M6 11C-8 23 24 12 23 7q0-2-6 0"/>'
+];
+const presets=[
+ ['System',new V(1350,60,0),5400,{}],['Space',new V(0,0,25000),5000,{}],
+ ['Sun',O,3150,{}],['Core',O,355,{'Sun inside':1}],
+ ['Sphere',S,2750,{}],['Neuron',A,26,{Inside:true,Near:1}],['Note',B,30,{Inside:true,Near:1}],
+ ['Solar limb',new V(885,0,0),1450,{}],['Inside sun',O,790,{'Sun inside':1}],
+ ['Sphere approach',S,2080,{Near:.82}],['Sphere interior',S,136,{Inside:true,Near:1}]
+];
+const nav=$('nav'),select=$('#preset');
+presets.forEach(([name],i)=>{
+  select.add(new Option(name,i));
+  if(i>=icons.length)return;
+  const b=document.createElement('button');
+  b.innerHTML='<svg viewBox="0 0 24 24">'+icons[i]+'</svg>'+name;
+  b.onclick=()=>view(i);nav.append(b);
+});
+function build(){
+  sun=HG.createSun({radius:900});core=HG.createHourglassCore({height:180});
+  sphere=HG.createSphere({stage:'musing',radius:940});
+  sphere.position.copy(S);sphere.rotation.set(.26,-.34,.15);sphere.setTitle('Clinic');
+  star=HG.createNeuron({stage:'musing'});star.position.copy(A);star.scale.setScalar(8);star.rotation.x=.27;
+  note=HG.createNote();note.position.copy(B);note.scale.setScalar(5.5);note.rotation.set(.32,0,.33);
+  scene.add(sun,core,sphere,star,note);
+  core.update(time);star.update(time);note.update(time);
+}
+function resize(){
+  renderer.setPixelRatio(Math.min(devicePixelRatio,{low:1,medium:1.5,high:2}[quality]));
+  renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+}
+function change(q){
+  if(q===quality)return;
+  const phase=core?.getPhase();
+  if(space){[sun,core,sphere,star,note].forEach(m=>m.dispose());space.dispose();}
+  quality=q;resize();
+  space=HG.createSpace(renderer,scene,{quality});
+  build();if(phase)core.setPhase(phase);space.update(time,camera);
+  [...$('.quality').children].forEach(b=>b.classList.toggle('on',b.textContent.toLowerCase()===q));
+}
+for(const b of $('.quality').children)b.onclick=()=>change(b.textContent.toLowerCase());
+for(const [name,val] of Object.entries(defaults)){
+  const l=document.createElement('label'),el=document.createElement('input');
+  el.type=typeof val==='boolean'?'checkbox':'range';el.min=0;el.max=name==='Exposure'?2:1;el.step=.01;
+  l.append(name,el);$('section').append(l);controls[name]=el;
+}
+function values(){return Object.fromEntries(Object.entries(controls).map(([k,e])=>[k,e.type==='checkbox'?e.checked:+e.value]));}
+function view(i,custom={}){
+  index=i;const [,target,distance,state]=presets[i];
+  select.value=i;
+  [...nav.children].forEach((b,j)=>b.classList.toggle('on',i===j));
+  const vals={...defaults,...state,...custom};
+  for(const [k,el] of Object.entries(controls)){
+    if(el.type==='checkbox')el.checked=vals[k];else el.value=vals[k];
+  }
+  orbit.target.copy(target);camera.position.copy(target);
+  camera.position.z+=distance*Math.max(1,(i===0?1.56:.93)/camera.aspect);
+  if(i===1)camera.position.z=20000;
+  orbit.update();
+}
+select.onchange=()=>view(+select.value);
+$('#reset').onclick=()=>view(index);
+$('#settings').onclick=()=>{const panel=$('aside');panel.hidden=!panel.hidden;$('#settings').classList.toggle('on',!panel.hidden);};
+function pause(v){
+  paused=v;$('#pause').innerHTML='<svg viewBox="0 0 24 24">'+(v?'<path d="M7 4l12 8-12 8z"/>':'<path stroke-width="3" d="M8 5v14M16 5v14"/>')+'</svg>';
+}
+$('#pause').onclick=()=>pause(!paused);
+$('#clean').onclick=()=>document.body.classList.toggle('clean');
+addEventListener('keydown',e=>{
+  if(e.key==='h'||e.key==='H'||(e.key==='Escape'&&document.body.classList.contains('clean')))$('#clean').click();
+  if(e.code==='Space'&&e.target===document.body){e.preventDefault();pause(!paused);}
+});
+addEventListener('dblclick',()=>document.body.classList.remove('clean'));
+$('#copy').onclick=async()=>{
+  pause(true);
+  const data={index,quality,time,phase:core.getPhase(),values:values(),eye:camera.position.toArray(),target:orbit.target.toArray(),viewport:[innerWidth,innerHeight]};
+  const link=location.href.split('#')[0]+'#view='+encodeURIComponent(JSON.stringify(data));
+  try{await navigator.clipboard.writeText(link);$('#copy').textContent='Copied';setTimeout(()=>$('#copy').textContent='Copy view link',1600);}
+  catch{prompt('Copy this view',link);}
+};
+let saved;
+try{if(location.hash.startsWith('#view='))saved=JSON.parse(decodeURIComponent(location.hash.slice(6)));}catch{}
+time=saved?.time||0;
+change(saved?.quality||(mobile?'low':'medium'));view(saved?.index||0,saved?.values);pause(!!saved);
+if(saved?.phase)core.setPhase(saved.phase);
+if(saved){camera.position.fromArray(saved.eye);orbit.target.fromArray(saved.target);orbit.update();}
+addEventListener('resize',resize);
+$('#status').hidden=true;
+let last=performance.now(),stamp=last,count=0;
+const screen=new V();
+function frame(now){
+  const dt=paused?0:Math.min(.1,(now-last)/1000);last=now;time+=dt;
+  const v=values();
+  orbit.update();camera.updateMatrixWorld();
+  space.setExposure(v.Exposure);space.update(dt,camera);
+  const inside=Math.max(v['Sun inside'],Math.min(1,Math.max(0,(1570-camera.position.length())/670)));
+  sun.setHover(v['Sun hover']);sun.setInside(inside);sun.update(dt,camera);
+  core.visible=inside>.01;core.setHover(v['Core hover']);core.update(dt);
+  const d=camera.position.distanceTo(S);
+  sphere.setInside(v.Inside||d<940);sphere.setNear(Math.max(v.Near,Math.min(1,(2200-d)/1260)));
+  sphere.setHover(v['Sphere hover']);sphere.setDormant(v.Dormant);
+  sphere.label.visible=d>1100&&d<14000&&!(v.Callout&&index===0);
+  star.setHover(v['Neuron hover']);star.setActive(v.Active);star.update(dt);
+  note.setHover(v['Note hover']);note.update(dt);
+  screen.copy(S).add(new V(510,380,480)).project(camera);
+  const hud=$('#hud'),x=(screen.x+1)*innerWidth/2,y=(1-screen.y)*innerHeight/2;
+  hud.hidden=!v.Callout||index!==0||x>innerWidth-230||x<0||y<170||y>innerHeight||screen.z>1;
+  hud.style.left=x+'px';hud.style.top=y+'px';
+  renderer.render(scene,camera);
+  if(++count&&now-stamp>1000){$('#fps').textContent=Math.round(count*1000/(now-stamp))+' FPS';stamp=now;count=0;}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</html>
