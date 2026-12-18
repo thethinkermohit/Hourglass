@@ -24,7 +24,8 @@ function random(seed) {
 }
 const sat = n => Math.max(0,Math.min(1,+n));
 const uniforms = obj => Object.fromEntries(Object.entries(obj).map(([k,value])=>[k,{value}]));
-const common = uniforms({clockTime:0, noiseMap:null, skyMap:null, keyPos:new V(), detail:1});
+let frameHeight=0;
+const common = uniforms({clockTime:0, budget:1, noiseMap:null, skyMap:null, keyPos:new V(), detail:1});
 function group(name, scale=1) {
   const g = new T.Group();
   g.name=name;
@@ -72,7 +73,7 @@ const header=`
 varying vec3 p,w,N;
 uniform vec3 keyPos;
 uniform samplerCube skyMap;
-uniform float clockTime,detail;
+uniform float clockTime,detail,budget;
 uniform vec4 state;
 `;
 function shader(id,body,options={},vs=vertex) {
@@ -217,11 +218,22 @@ HG.createSpace=function(renderer,scene,{quality='medium'}={}){
   const field=stars(root,[9000,26000,55000][level],false);
   const motes=stars(root,[120,400,800][level],true);
   const last=new V();
-  let first=true;
+  let first=true,slow=0,fast=0,limited=false;
+  common.budget.value=1;
   return {
     setExposure(v){renderer.toneMappingExposure=v;},
     update(dt,camera){
+      frameHeight=renderer.domElement.height;
       common.clockTime.value+=dt;
+      // Hysteresis avoids alternating shaders during brief upload stalls.
+      // Only Step A material detail responds. Never resize or rebake the sky.
+      if(dt>0){
+        slow=dt>.019?slow+1:0;
+        fast=dt<.0175?fast+1:0;
+        if(slow>=8)limited=true;
+        if(fast>=90)limited=false;
+      }
+      common.budget.value=dt>0&&limited?0:1;
       camera.getWorldPosition(sky.position);
       const u=motes.material.uniforms;
       u.dpr.value=field.material.uniforms.dpr.value=renderer.getPixelRatio();
@@ -466,11 +478,14 @@ vec3 mineral(vec3 c,vec3 norm,float emission){
 `;
 // Uniform values belong to objects, programs and materials to the library.
 function paint(m,data){
-  const u=m.material.uniforms;
-  for(const k in data)if(!u[k])u[k]={value:data[k]};
   m.onBeforeRender=(renderer,scene,camera)=>{
     if(data.viewport!==undefined)data.viewport=renderer.domElement.height*camera.projectionMatrix.elements[5]*.5;
-    for(const k in data)u[k].value=data[k];
+    // A Sphere may switch between opaque, approach and interior programs.
+    const u=m.material.uniforms;
+    for(const k in data){
+      if(!u[k])u[k]={value:data[k]};
+      else u[k].value=data[k];
+    }
     m.material.uniformsNeedUpdate=true;
   };
   return m;
@@ -505,9 +520,11 @@ function seedFor(id){
 const terrain=pigments+`
 uniform vec3 seed,palette[6];
 uniform float cuts[6],viewport,dominant;
-varying float pixels;
+varying float pixels,worldRadius;
 vec2 turn(vec2 v,float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c)*v;}
+int areaID;
 vec3 region(){
+  areaID=int(dominant);
   if(cuts[5]==0.||pixels<28.)return first;
   vec3 d=normalize(p);
   d.xy=turn(d.xy,seed.x);
@@ -520,13 +537,114 @@ vec3 region(){
   float q=abs(d.y);
   float coverage=smoothstep(28.,56.,pixels);
   vec3 c=first;
-  for(int i=5;i>=0;i--)if(q<mix(step(dominant,float(i)),cuts[i],coverage))c=palette[i];
+  for(int i=5;i>=0;i--)if(q<mix(step(dominant,float(i)),cuts[i],coverage)){areaID=i;c=palette[i];}
   return c;
 }
 `;
-const terrainVS='varying float pixels;uniform float viewport;'+vertex.replace('p=position;',`
-  pixels=viewport*length(modelMatrix[0].xyz)/max(1.,length(cameraPosition-modelMatrix[3].xyz));
+const terrainVS='varying float pixels,worldRadius;uniform float viewport;'+vertex.replace('p=position;',`
+  worldRadius=length(modelMatrix[0].xyz);
+  pixels=viewport*worldRadius/max(1.,length(cameraPosition-modelMatrix[3].xyz));
   p=position;`);
+// Musing prototype. Height is evaluated in local units so the relief stays
+// attached to a rotating face. Screen derivatives supply its tangent gradient.
+const rock=`
+vec3 relief(vec3 normal,float h){
+  vec3 x=dFdx(w),y=dFdy(w);
+  vec3 tx=cross(y,normal),ty=cross(normal,x);
+  float det=dot(x,tx);
+  vec3 gradient=(tx*dFdx(h)+ty*dFdy(h))*sign(det)/max(abs(det),.000001);
+  return normalize(normal-gradient);
+}
+// Distance to the second support plane of a unit regular dodecahedron.
+// This bevels pentagon borders only, never the triangles inside a face.
+float seam(){
+  vec3 a=abs(p)*.8506508,b=abs(p.yzx)*.5257311;
+  vec3 f=a+b;
+  float secondPlane=max(min(f.x,f.y),min(f.z,max(f.x,f.y)));
+  vec3 opposite=abs(a-b);
+  return max(0.,.7946545-max(secondPlane,max(opposite.x,max(opposite.y,opposite.z))));
+}
+float ridge(vec3 q){return 1.-abs(2.*n(q)-1.);}
+vec3 geology(vec3 base){
+  vec3 norm=normalize(N),l=normalize(keyPos-w),v=normalize(cameraPosition-w);
+  float light=dot(norm,l);
+  if(pixels<38.+32.*(1.-budget)||detail<.5)
+    return fadeArea(base*(.55+.47*max(light,0.)+.24*state.x));
+  vec3 q=p*3.2+seed;
+  float low=n(q),fold=n(q*2.37+low);
+  q+=.53*vec3(fold,low,n(q.zxy*1.6));
+  float r=ridge(q*2.1);
+  float m=r*r*(.45+.55*low);
+  float h=m+.46*ridge(q*5.3)*(m+.19)+.18*ridge(q*12.2);
+  float strata=h;
+  float grain=budget>.5?n(q*37.):.5;
+  h+=grain*.09;
+  if(pixels>115.&&budget>.5){
+    // Keep the highest octave out of screen-space normal derivatives.
+    // Sub-pixel grit changes reflectance rather than the surface slope.
+    strata+=.23*ridge(q.zxy*73.)+.15*n(q*141.);
+    if(detail>1.5)h+=.012*n(q*311.);
+  }
+  // Vary reflectance and topography, keeping the area pigment intact.
+  float bedding=dot(p,vec3(1.6,4.2,2.4))+low*.73+fold*.48+h*.34;
+  float band=sin(25.*bedding);
+  float fracture=abs(fold+.12*h-.57);
+  float vein=1.-smoothstep(.001,.012,fracture);
+  float pattern=.0, rough=.62;
+  if(areaID==0){ // malachite: concentric banding
+    pattern=.13*sin(66.*low+13.*h)+.08*sin(143.*low+17.*h);rough=.42;
+  }else if(areaID==1){ // jasper: mottled breccia
+    pattern=.24*smoothstep(.43,.56,fold+h*.09)-.13+.22*vein;
+  }else if(areaID==2){ // amethyst: cleavage planes
+    pattern=.085*floor(5.*fold)-.17+.13*step(.87,r);rough=.34;
+  }else if(areaID==3){ // rose quartz: pale cloudy inclusions
+    pattern=.32*low-.14+.19*vein;rough=.4;
+  }else if(areaID==4){ // calcite: broken striations
+    pattern=.11*band+.18*step(.79,band)+.18*vein;rough=.44;
+  }else{ // sandstone: tilted sediment beds
+    pattern=.051*band+.046*sin(69.*bedding)+.17*fold-.085;
+  }
+  float bevel=1.-smoothstep(0.,.024,seam());
+  float height=.041*h+.0015*pattern-.009*bevel-.0015*vein;
+  vec3 b=relief(norm,height*worldRadius);
+  float diffuse=max(dot(b,l),0.);
+  float occlusion=.61+.39*smoothstep(.05,.72,h);
+  float illumination=.23+.20*dot(b,norm)+.73*diffuse+.18*dot(b,normalize(vec3(-.7,.8,.45)));
+  illumination+=.14*max(light,0.);
+  vec3 halfV=normalize(v+l);
+  float nh=max(0.,dot(b,halfV)),nv=max(0.,dot(b,v));
+  float a2=pow(rough,4.);
+  float spec=a2/max(.0002,pow(nh*nh*(a2-1.)+1.,2.));
+  float fres=pow(1.-nv,4.);
+  float albedo=clamp(.97+pattern+.59*(strata-.54)+.26*(grain-.5),.54,1.36);
+  vec3 c=base*(albedo*illumination*occlusion+.24*state.x);
+  c+=vec3(1.,.92,.77)*min(.27,.013*spec*diffuse);
+  c+=sqrt(base)*(.082*vein+.085*bevel+.067*fres);
+  return fadeArea(c);
+}
+`;
+const walls=`
+void main(){
+  vec3 q=p*6.+seed;
+  float stone=n(q)+.46*n(q*3.6)+.22*n(q*12.);
+  float contour=1.-smoothstep(.0,.15,abs(fract(stone*3.)-.5));
+  float d=length(w-cameraPosition)/worldRadius;
+  float opacity=.093+.062*smoothstep(.02,.42,d);
+  vec3 c=region()*(.34+.66*stone+.24*contour);
+  gl_FragColor=vec4(fadeArea(c),opacity);
+`;
+// Select small programs before render-list construction. The full shader
+// retains its own thresholds for hosts that don't update static Spheres.
+const centerWorld=new V(),eyeWorld=new V(),radiusAxis=new V();
+function projected(g,camera){
+  if(!camera||!frameHeight)return Infinity;
+  g.updateWorldMatrix(true,false);
+  centerWorld.setFromMatrixPosition(g.matrixWorld);
+  eyeWorld.setFromMatrixPosition(camera.matrixWorld);
+  const depth=camera.isOrthographicCamera?1:Math.max(.01,centerWorld.distanceTo(eyeWorld));
+  return radiusAxis.setFromMatrixColumn(g.matrixWorld,0).length()*frameHeight*
+    camera.projectionMatrix.elements[5]*.5/depth;
+}
 HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,title}={}){
   const i=stageIndex(stage),g=group('Sphere:'+stage),geo=solid(i);
   const data=style(g,null,null,dormant);
@@ -542,15 +660,48 @@ HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,tit
     if(sum)for(let j=0;j<6;j++)data.cuts[j]/=sum;
   };
   g.setAreaMix(mix);
+  const prototype=i===3;
   function surface(near){
-    return shader('mineral'+near,terrain+`
+    const finish=prototype?'geology(base)':'mineral(base,normalize(N),.04)';
+    return shader('mineral'+prototype+near,terrain+(prototype?rock:'')+`
       void main(){
-        vec3 c=mineral(region(),normalize(N),.04);
-        gl_FragColor=vec4(c,1.-.93*state.y);
-    `,{toneMapped:false,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1,...(near?blend:{})},terrainVS);
+        vec3 base=region();
+        gl_FragColor=vec4(${finish},1.-.93*state.y);
+    `,{toneMapped:false,extensions:{derivatives:prototype},polygonOffset:true,
+       polygonOffsetFactor:1,polygonOffsetUnits:1,...(near?blend:{})},terrainVS);
   }
   const opaque=surface(false),clear=surface(true);
+  const inside=shader('walls',terrain+walls,{...blend,side:T.BackSide,toneMapped:false},terrainVS);
   const body=paint(add(g,geo,opaque,radius),data);
+  const distant=prototype?shader('smallWorld',terrain+`
+    void main(){
+      float k=max(0.,dot(normalize(N),normalize(keyPos-w)));
+      gl_FragColor=vec4(fadeArea(region()*(.55+.47*k+.24*state.x)),1.);
+  `,{toneMapped:false,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS):opaque;
+  // Over budget: keep relief and the exact ID-based boundaries but skip
+  // micro-grain, extra octaves, plane distances and the specular lobe.
+  const reduced=prototype?shader('lightRelief',terrain+`
+    void main(){
+      vec3 q=p*5.+seed;
+      float shape=n(q);
+      float stone=1.-abs(n(q*3.+shape)*2.-1.);
+      float ridges=n(q*8.+stone);
+      vec3 normal=normalize(N);
+      vec3 delta=vec3(dFdx(stone),dFdy(stone),0.);
+      vec3 tangent=normalize(dFdx(w)),bitangent=normalize(dFdy(w));
+      vec3 b=normalize(normal-(delta.x*tangent+delta.y*bitangent)*pixels*.018);
+      float key=max(0.,dot(b,normalize(keyPos-w)));
+      float albedo=.69+.26*stone+.25*ridges;
+      vec3 c=region()*(albedo*(.52+.59*key)+.24*state.x);
+      gl_FragColor=vec4(fadeArea(c),1.);
+  `,{toneMapped:false,extensions:{derivatives:true},polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS):opaque;
+  let exterior=opaque;
+  if(prototype)g.update=(dt,camera)=>{
+    const limited=common.budget.value===0;
+    const pixels=projected(g,camera)*radius;
+    exterior=pixels<(limited?70:38)?distant:limited?reduced:opaque;
+    refresh();
+  };
   const outline=shared('wire'+i,()=>i===7?new T.WireframeGeometry(new T.SphereGeometry(1,20,12)):new T.EdgesGeometry(geo));
   const lines=visual(paint(add(g,outline,shader('seams',terrain+`
     void main(){
@@ -559,9 +710,12 @@ HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,tit
       gl_FragColor=vec4(c,max(state.z,.48+.45*state.y+.25*state.x));
     `,blend,terrainVS.replace('normal);','normalize(position));')),radius,T.LineSegments),data));
   lines.renderOrder=4;
-  function refresh(){lines.visible=i<7||!body.visible||data.state.y>.05;}
-  g.setNear=v=>{data.state.y=sat(v);body.material=data.state.y?clear:opaque;refresh();};
-  g.setInside=v=>{body.visible=!v;data.state.z=+v;refresh();};
+  function refresh(){
+    body.material=data.state.z?inside:data.state.y?clear:exterior;
+    lines.visible=i<7||!!data.state.z||data.state.y>.05;
+  }
+  g.setNear=v=>{data.state.y=sat(v);refresh();};
+  g.setInside=v=>{data.state.z=+v;refresh();};
   g.setTitle=text=>{
     if(g.label)g.remove(g.label);
     g.label=HG.createLabel(text);g.label.position.y=radius*1.12;g.add(g.label);
@@ -595,7 +749,83 @@ function stellate(iStage){
   const geo=new T.BufferGeometry();
   geo.setAttribute('position',new T.Float32BufferAttribute(a,3));
   geo.setAttribute('tip',new T.Float32BufferAttribute(tip,1));geo.computeVertexNormals();
+  if(iStage===3){
+    const bary=new Float32Array(a.length);
+    for(let i=0;i<bary.length;i+=9)bary[i]=bary[i+4]=bary[i+8]=1;
+    geo.setAttribute('corner',new T.BufferAttribute(bary,3));
+  }
   return geo;
+}
+// Facets use a low-cost colour and light calculation for small stars.
+// Only the inspection tier samples the sky or evaluates internal fractures.
+const crystal=pigments+`
+varying float height,pixels;
+varying vec3 bary;
+uniform mat4 modelMatrix;
+// A refracted ray meets a second, faceted layer within the star. The
+// closest exit plane changes with the eye, creating parallax without a
+// transmission pass or a screen-space capture.
+vec3 innerFacet(vec3 origin,vec3 ray,out float distanceToExit){
+  vec3 hit=vec3(0.);
+  distanceToExit=100.;
+  for(int i=0;i<4;i++){
+    vec3 face=vec3(0.,i<2?.85065:-.85065,(i==0||i==2)?.52573:-.52573);
+    for(int j=0;j<3;j++){
+      float t=(.81-dot(origin,face))/max(.00001,dot(ray,face));
+      if(t<distanceToExit){hit=face;distanceToExit=t;}
+      face=face.yzx;
+    }
+  }
+  return hit;
+}
+void main(){
+  vec3 normal=normalize(N),v=normalize(cameraPosition-w),l=normalize(keyPos-w);
+  float sun=max(0.,dot(normal,l)),nv=abs(dot(normal,v));
+  float rim=pow(1.-nv,3.);
+  vec3 c=mix(first,second,smoothstep(.48,.55,height));
+  float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
+  vec3 col=c*light;
+  if(pixels>38.&&detail>.5){
+    float edge=min(min(bary.x,bary.y),bary.z);
+    float bevel=1.-smoothstep(0.,max(.012,1.1*fwidth(edge)),edge);
+    col+=sqrt(c)*(.24*bevel+.23*rim);
+    if(pixels>86.&&budget>.5){
+      vec3 r=reflect(-v,normal);
+      vec3 env=textureCube(skyMap,r).rgb;
+      vec3 ray=normalize(refract(-v,normal,.59)*mat3(modelMatrix));
+      float depth;
+      vec3 back=innerFacet(p*.71,ray,depth);
+      vec3 q=p*.71+ray*depth;
+      vec3 bounce=normalize(mat3(modelMatrix)*reflect(ray,back));
+      vec3 behind=textureCube(skyMap,bounce).rgb;
+      vec3 secondRay=reflect(ray,back);
+      float path;
+      vec3 cut=innerFacet(q*.98,secondRay,path);
+      vec3 exitRay=normalize(mat3(modelMatrix)*reflect(secondRay,cut));
+      float innerLight=max(dot(exitRay,l),0.);
+      float grain=fb(q*9.);
+      float crack=abs(n(q*3.+.42*grain)-.51);
+      float inclusion=1.-smoothstep(.0,.016,crack);
+      float tip=smoothstep(.44,.57,height+.2*(grain-.5)+.06*inclusion);
+      vec3 pigment=mix(first,second,tip);
+      float glint=pow(max(0.,dot(r,l)),22.);
+      float refraction=.21+.65*max(0.,dot(bounce,l))+.18*grain+.22*abs(dot(back,ray))+.54*innerLight;
+      float cavity=.56+.44*smoothstep(.0,.29,height);
+      float caustic=pow(max(0.,dot(bounce,l)),12.);
+      vec3 body=pigment*light*cavity*refraction;
+      col=body+(env*env+behind*behind)*(.38+rim)
+          +sqrt(pigment)*(.18*rim+.14*inclusion+.32*bevel+.48*caustic+.51*pow(innerLight,5.))
+          +vec3(.55*glint+.22*bevel*sun+.16*pow(height,4.));
+    }
+  }
+  gl_FragColor=vec4(fadeArea(col),1.);
+`;
+function gem(g,shape,data){
+  data.viewport=0;
+  const vs='attribute vec3 corner;attribute float tip;varying vec3 bary;varying float height;'+
+    terrainVS.replace('p=position;', 'height=tip;bary=corner;p=position;');
+  return paint(add(g,shape,shader('musingGem',crystal,
+    {toneMapped:false,extensions:{derivatives:true}},vs)),data);
 }
 HG.createNeuron=function({stage='musing',primary,secondary,dormant}={}){
   const i=stageIndex(stage),g=group('Neuron:'+stage),data=style(g,primary,secondary,dormant);
@@ -603,7 +833,7 @@ HG.createNeuron=function({stage='musing',primary,secondary,dormant}={}){
   const geo=orb?solid(7):shared('spikes'+(i||1),()=>stellate(i||1));
   const shape=wire?shared('wireStar',()=>new T.EdgesGeometry(geo)):geo;
   const vs=wire?'height=smoothstep(.55,1.,length(position));':orb?'height=0.;':'height=tip;';
-  const star=paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),pigments+`
+  const star=i===3?gem(g,shape,data):paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),pigments+`
     varying float height;
     void main(){
       vec3 c=mix(first,second,smoothstep(.44,.57,height));
@@ -617,7 +847,19 @@ HG.createNeuron=function({stage='musing',primary,secondary,dormant}={}){
   `,glow,billboard),1.8),data));
   const active=pulse(g,data.state,1.14);active.rotation.x+=.92;active.visible=false;
   g.setActive=v=>active.visible=!!v;
-  g.update=dt=>star.rotation.y+=dt*.18;
+  const close=star.material;
+  const small=i===3?shader('smallGem',pigments+`
+    varying float height;
+    void main(){
+      vec3 c=mix(first,second,smoothstep(.48,.55,height));
+      float sun=max(0.,dot(normalize(N),normalize(keyPos-w)));
+      float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
+      gl_FragColor=vec4(fadeArea(c*light),1.);
+  `,{toneMapped:false},'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')):close;
+  g.update=(dt,camera)=>{
+    star.rotation.y+=dt*.18;
+    if(i===3)star.material=projected(g,camera)<38?small:close;
+  };
   return g;
 };
 
@@ -670,7 +912,21 @@ HG.createNote=function({primary,secondary,pages=1,dormant}={}){
       if(finish>2.5)light+=pow(abs(normal.z),8.);
       gl_FragColor=vec4(fadeArea(c*(light+.38*state.x)),1.);
   `,{toneMapped:false},partVS)),data);
-  g.setPages=n=>card.geometry=stack(n);
+  // At thumbnail size, preserve the silhouette, text and secondary colour
+  // without rasterizing hundreds of invisible side and back triangles.
+  function thumbnail(n){return shared(n>1?'tinyStack':'tinyCard',()=>assembly(piece=>{
+    piece(new T.PlaneGeometry(1.32,1.5),0);
+    piece(new T.PlaneGeometry(.98,.12),2,-.04,.21,.02);
+    piece(new T.PlaneGeometry(.73,.1),2,-.16,-.11,.02);
+    piece(new T.PlaneGeometry(.24,.35),3,-.33,.71,.03);
+    if(n>1)piece(new T.PlaneGeometry(1.3,1.5),1,.14,-.13,-.07);
+  }));}
+  let full=card.geometry,tiny=thumbnail(pages);
+  g.setPages=n=>{
+    const compact=card.geometry===tiny;
+    full=stack(n);tiny=thumbnail(n);
+    card.geometry=compact?tiny:full;
+  };
 
   const down=new V(0,-1,0);
   g.tether=visual(add(g,shared('threadGeo',()=>new T.BufferGeometry().setFromPoints([new V(),down])),
@@ -683,6 +939,7 @@ HG.createNote=function({primary,secondary,pages=1,dormant}={}){
   g.setAnchor(new V(0,-2.7,0));
   g.update=(dt,camera)=>{
     if(!camera)return;
+    card.geometry=projected(g,camera)<9?tiny:full;
     if(g.parent)g.parent.getWorldQuaternion(card.quaternion).invert();
     else card.quaternion.identity();
     card.quaternion.multiply(camera.getWorldQuaternion(tempQ));

@@ -53,6 +53,7 @@ footer{bottom:12px}.guide{font-size:10px}#hud{display:none}
 @media(max-width:430px){nav{width:96%;justify-content:space-between}nav button{padding:8px 4px}.quality{margin:0}.brand{font-size:15px}}
 
 #hud #bars{display:flex;position:static;height:3px;margin-top:9px;gap:2px}#bars i{border-radius:2px}
+#bench{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);color:var(--sand)}
 #tabs,#areas{position:fixed;display:flex;left:50%;transform:translateX(-50%);gap:4px;padding:4px;white-space:nowrap}
 #tabs{top:29px}#areas{bottom:72px}
 #tabs button,#areas button{font-size:12px;padding:9px 12px}
@@ -71,7 +72,7 @@ aside.ui{z-index:4}aside label select{margin:0;width:132px}
 <button class="glass" id="settings" title="View controls" aria-label="View controls"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
 </div></header>
 <div class="ui" id="hud"><svg viewBox="0 0 100 70"><circle cx="13" cy="57" r="10"/><circle cx="13" cy="57" r="2" fill="currentColor"/><path d="M20 50L64 6h34"/></svg><div><span id="kind">Sphere</span><strong>Clinic</strong><span id="detail">Musing · 1 neuron</span><div id="bars"></div></div></div>
-<div id="tabs" class="glass ui"></div><div id="areas" class="glass ui"></div>
+<button class="glass ui" id="bench" hidden></button><div id="tabs" class="glass ui"></div><div id="areas" class="glass ui"></div>
 <aside class="glass ui" hidden><small>View controls</small>
 <select aria-label="Camera preset" id="preset"></select>
 <section></section>
@@ -189,11 +190,16 @@ function compare(v,mix){
   tag(stages?'Mix · Active · Dormant':'Sphere · Neuron · Note',0,-1530);
 }
 function benchmark(v,mix){
-  for(let i=0;i<10;i++)sampleSphere(HG.stages[i%8],mix,1350+i*810,1850,341,i);
-  for(let i=0;i<150;i++)sampleNeuron(HG.stages[i%8],v,1240+i%25*315,1120-Math.floor(i/25)*184,79);
-  for(let i=0;i<300;i++)sampleNote({...v,Primary:areas[i%6]},1260+i%30*268,-66-Math.floor(i/30)*130,52);
-  const curve=path(355,35);
-  for(let i=0;i<200;i++)place(HG.createHighway(curve,{radius:2.6}),1410+i%20*398,-1460-Math.floor(i/20)*53);
+  // One population, two cameras. Ten small stars and ten Notes per world.
+  for(let i=0;i<40;i++){
+    const x=1790+(i%8)*990,y=2140-Math.floor(i/8)*1060;
+    sampleSphere('musing',i===19?mix:{[areas[i%6]]:1},x,y,312,i);
+    for(let j=0;j<10;j++){
+      const opts={...v,Primary:areas[(i+j)%6]};
+      sampleNeuron('musing',opts,x+(j-4.5)*78,y-337,33);
+      sampleNote(opts,x+(j-4.5)*78,y-423,33);
+    }
+  }
 }
 function sync(v,dt){
   const mix=Object.fromEntries(areas.map(a=>[a,v[a]]));
@@ -214,7 +220,7 @@ function sync(v,dt){
   note.setPages(v.Pages);
   $('#detail').textContent=cap(v.Stage)+' · 1 neuron';
   $('#kind').style.color=HG.areas[areas.reduce((a,b)=>mix[a]>=mix[b]?a:b)];
-  const key=JSON.stringify([quality,index,v.Stage,v.Primary,v.Secondary,v.Pages,mix]);
+  const key=JSON.stringify([quality,index===15?14:index,v.Stage,v.Primary,v.Secondary,v.Pages,mix]);
   if(key!==galleryKey){
     $('#bars').replaceChildren(...areas.filter(a=>mix[a]>0).map(a=>{
       const el=document.createElement('i');el.style.flex=mix[a];el.style.background=HG.areas[a];return el;
@@ -222,7 +228,7 @@ function sync(v,dt){
     clearGallery();
     if(index===11)transport(v);
     if(index===12||index===13)compare(v,mix);
-    if(index===14)benchmark(v,mix);
+    if(index===14||index===15)benchmark(v,mix);
     for(const m of gallery.children)m.update?.(time-dt,camera);
     galleryKey=key;
     [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.Primary));
@@ -246,7 +252,8 @@ const presets=[
  ['Sphere',S,2750,{}],['Neuron',A,26,{Inside:true,Near:1}],['Note',B.clone().add(new V(0,-2,0)),31,{Inside:true,Near:1}],
  ['Solar limb',new V(885,0,0),1450,{}],['Inside sun',O,790,{'Sun inside':1}],
  ['Sphere approach',S,2080,{Near:.82}],['Sphere interior',S,136,{Inside:true,Near:1}],
- ...['Collection','Stages','Colours','Benchmark'].map(name=>[name,new V(3800,0,0),6062,{}])
+ ...['Collection','Stages','Colours','Benchmark'].map(name=>[name,new V(3800,0,0),6062,{}]),
+ ['Benchmark · Close',new V(4760,20,0),891,{}]
 ];
 const nav=$('nav'),select=$('#preset');
 presets.forEach(([name],i)=>{
@@ -277,6 +284,7 @@ function build(){
   core.update(time);star.update(time);note.update(time);
 }
 function resize(){
+  measurement=null;
   renderer.setPixelRatio(Math.min(devicePixelRatio,{low:1,medium:1.5,high:2}[quality]));
   renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
 }
@@ -284,7 +292,7 @@ function change(q){
   if(q===quality)return;
   const phase=core?.getPhase();
   if(space){clearGallery();[sun,core,sphere,star,note,beside].forEach(m=>m.dispose());space.dispose();}
-  quality=q;resize();
+  quality=q;resize();measurement=null;
   space=HG.createSpace(renderer,scene,{quality});
   build();if(phase)core.setPhase(phase);space.update(time,camera);
   [...$('.quality').children].forEach(b=>b.classList.toggle('on',b.textContent.toLowerCase()===q));
@@ -304,10 +312,12 @@ for(const [name,val] of Object.entries(defaults)){
 }
 function values(){return Object.fromEntries(Object.entries(controls).map(([k,e])=>[k,e.type==='checkbox'?e.checked:e.tagName==='SELECT'?e.value:+e.value]));}
 function view(i,custom={}){
-  index=i;const [,target,distance,state]=presets[i];
+  measurement=null;count=0;stamp=performance.now();index=i;const [,target,distance,state]=presets[i];
   select.value=i;
-  nav.hidden=i>=11;swatches.hidden=i<11||i===13;
-  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i<11?0:i-10)));
+  nav.hidden=i>=11;swatches.hidden=i<11||i===13||i>=14;
+  $('#bench').hidden=i<14;
+  $('#bench').textContent=i===14?'40 Spheres · 400 Neurons · 400 Notes   /   Move closer →':'← Whole mind   /   Same 840 assets';
+  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i<11?0:Math.min(4,i-10))));
   [...nav.children].forEach((b,j)=>b.classList.toggle('on',i===j));
   const vals={...defaults,...state,...custom};
   for(const [k,el] of Object.entries(controls)){
@@ -318,11 +328,12 @@ function view(i,custom={}){
   if(i===1)camera.position.z=20000;
   orbit.update();
 }
+$('#bench').onclick=()=>view(index===14?15:14,values());
 select.onchange=()=>view(+select.value);
 $('#reset').onclick=()=>view(index);
 $('#settings').onclick=()=>{const panel=$('aside');panel.hidden=!panel.hidden;$('#settings').classList.toggle('on',!panel.hidden);};
 function pause(v){
-  paused=v;$('#pause').innerHTML='<svg viewBox="0 0 24 24">'+(v?'<path d="M7 4l12 8-12 8z"/>':'<path stroke-width="3" d="M8 5v14M16 5v14"/>')+'</svg>';
+  paused=v;measurement=null;count=0;stamp=performance.now();$('#fps').textContent=v?'Paused':'Measuring';$('#pause').innerHTML='<svg viewBox="0 0 24 24">'+(v?'<path d="M7 4l12 8-12 8z"/>':'<path stroke-width="3" d="M8 5v14M16 5v14"/>')+'</svg>';
 }
 $('#pause').onclick=()=>pause(!paused);
 $('#clean').onclick=()=>document.body.classList.toggle('clean');
@@ -338,6 +349,23 @@ $('#copy').onclick=async()=>{
   try{await navigator.clipboard.writeText(link);$('#copy').textContent='Copied';setTimeout(()=>$('#copy').textContent='Copy view link',1600);}
   catch{prompt('Copy this view',link);}
 };
+let last=performance.now(),stamp=last,count=0,measurement=null;
+function measure(now){
+  if(document.hidden||paused||index<14){measurement=null;return;}
+  if(!measurement)measurement={warm:10,start:0,frames:0};
+  const m=measurement;
+  if(m.warm>0){m.warm--;m.start=now;return;}
+  m.frames++;
+  const elapsed=now-m.start;
+  if(elapsed>=10000&&m.frames>=24){
+    $('#bench').textContent=(index===14?'Whole mind':'Close Sphere')+' · '+quality+' · '+
+      (1000*m.frames/elapsed).toFixed(1)+' FPS / '+(elapsed/1000).toFixed(1)+' s · '+
+      (index===14?'Move closer →':'← Whole mind');
+    measurement=null;
+  }
+}
+orbit.addEventListener('start',()=>measurement=null);
+document.addEventListener('visibilitychange',()=>measurement=null);
 let saved;
 try{if(location.hash.startsWith('#view='))saved=JSON.parse(decodeURIComponent(location.hash.slice(6)));}catch{}
 time=saved?.time||0;
@@ -346,7 +374,7 @@ if(saved?.phase)core.setPhase(saved.phase);
 if(saved){camera.position.fromArray(saved.eye);orbit.target.fromArray(saved.target);orbit.update();}
 addEventListener('resize',resize);
 $('#status').hidden=true;
-let last=performance.now(),stamp=last,count=0;
+
 const screen=new V();
 function frame(now){
   const dt=paused?0:Math.min(.1,(now-last)/1000);last=now;time+=dt;
@@ -361,7 +389,7 @@ function frame(now){
   sphere.setInside(v.Inside||d<940);sphere.setNear(Math.max(v.Near,Math.min(1,(2200-d)/1260)));
   sphere.setHover(v['Sphere hover']);sphere.setDormant(v.Dormant);
   sphere.label.visible=d>1100&&d<14000&&!(v.Callout&&index===0);
-  star.setHover(v['Neuron hover']);star.setActive(v.Active);star.update(dt);
+  star.setHover(v['Neuron hover']);star.setActive(v.Active);star.update(dt,camera);sphere.update?.(dt,camera);
   note.setHover(v['Note hover']);note.update(dt,camera);
   screen.copy(S).add(new V(510,380,480)).project(camera);
   const hud=$('#hud'),x=(screen.x+1)*innerWidth/2,y=(1-screen.y)*innerHeight/2;
@@ -373,7 +401,8 @@ function frame(now){
     cursorCam.updateProjectionMatrix();
     renderer.autoClear=false;renderer.clearDepth();renderer.render(overlay,cursorCam);renderer.autoClear=true;
   }
-  if(++count&&now-stamp>1000){$('#fps').textContent=Math.round(count*1000/(now-stamp))+' FPS';stamp=now;count=0;}
+  measure(now);
+  if(!paused&&++count&&now-stamp>1000){$('#fps').textContent=Math.round(count*1000/(now-stamp))+' FPS';stamp=now;count=0;}
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
