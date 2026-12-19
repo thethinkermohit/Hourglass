@@ -1365,6 +1365,178 @@ function runway(g,curve,data,radius,kind){
   `,{toneMapped:false,...(rail?{}:blend)},beam||rail?runwayVS:currentVS);
   paint(add(g,geo,mat),pathData);
 }
+// One indexed surface. The last trunk row divides the full [-1,1] interval
+// into N equal bands. Each arm reuses its two boundary vertices verbatim.
+// flow.xy remains in trunk coordinates for the entire trip, including dust.
+const forkVS=`
+attribute vec3 center,axis;
+attribute vec4 flow;
+uniform vec3 junction,forward,across;
+uniform float viewport,branches;
+uniform vec4 state;
+varying vec4 river;
+varying float pixels;
+vec2 screenSide(vec3 p,vec3 tangent){
+  vec2 d=tangent.xy;
+  if(!isOrthographic)d-=p.xy*tangent.z/min(-.0001,p.z);
+  return vec2(d.y,-d.x)/max(.00001,length(d));
+}
+void main(){
+  vec3 p=(modelViewMatrix*vec4(center,1.)).xyz;
+  vec3 j=(modelViewMatrix*vec4(junction,1.)).xyz;
+  mat3 basis=mat3(modelViewMatrix);
+  vec2 entry=screenSide(j,basis*forward);
+  vec2 side=screenSide(p,basis*axis);
+  vec3 lateral=basis*across;
+  vec2 projected=lateral.xy;
+  if(!isOrthographic)projected-=j.xy*lateral.z/min(-.0001,j.z);
+  float signX=dot(projected,entry)<0.?-1.:1.;
+  if(length(entry)<.5)entry=length(projected)>.0001?normalize(projected):vec2(1.,0.);
+  if(length(side)<.5)side=entry;
+  float unit=state.z*length(modelViewMatrix[0].xyz);
+  float depth=isOrthographic?1.:max(.001,-p.z);
+  pixels=viewport*unit/depth;
+  // Widen the upstream foreground only. Never let resolution or approach
+  // distance inflate the branch roots relative to their bend radius.
+  float nearFlow=smoothstep(.033,.122,unit/depth)*smoothstep(0.,16.*state.z,-flow.y);
+  float halfWidth=max(unit*(1.15+5.25*nearFlow),branches*1.3*depth/viewport);
+  // Keep each slice on its own side of the tip while its normal turns.
+  // Rotate over several ribbon widths to avoid an inside-out inner edge.
+  vec2 offset=side*flow.x;
+  if(flow.y>0.){
+    float turn=smoothstep(0.,10.*state.z/branches,flow.y);
+    vec2 normal=mix(entry,side,turn);
+    normal/=max(.001,length(normal));
+    float merge=smoothstep(0.,.95,flow.w);
+    offset=normal*(flow.x-flow.z)+entry*flow.z*(1.-merge);
+  }
+  p.xy+=signX*offset*halfWidth;
+  river=flow;
+  gl_Position=projectionMatrix*vec4(p,1.);
+}`;
+
+function forkGeometry(trunk,arms,radius){
+  const count=arms.length,steps=80;
+  const junction=trunk.getPointAt(1),forward=trunk.getTangentAt(1);
+  // Sort by departure across the incoming tangent, retaining the caller's
+  // indices for selection and colours. Vertical forks work in local space.
+  const exits=arms.map(curve=>curve.getPointAt(.18).sub(junction).projectOnPlane(forward));
+  const across=new V();
+  for(const a of exits)for(const b of exits){
+    const d=a.clone().sub(b);
+    if(d.lengthSq()>across.lengthSq())across.copy(d);
+  }
+  const right=forward.clone().cross(new V(0,1,0));
+  if(right.lengthSq()<1e-8)right.crossVectors(forward,new V(0,0,1));
+  if(across.lengthSq()<1e-8)across.copy(right);
+  if(across.dot(right)<0)across.negate();
+  across.normalize();
+  const order=arms.map((_,i)=>i).sort((a,b)=>exits[a].dot(across)-exits[b].dot(across));
+  const xyz=[],centers=[],axes=[],flow=[],indices=[];
+  const coord=k=>2*k/count-1;
+  function vertexAt(p,tangent,side,x,distance,mid,progress){
+    const id=xyz.length/3;
+    // Physical ribbon for raycasting. Screen-space widening is visual only.
+    const pick=p.clone().addScaledVector(side,radius*(x-mid*progress));
+    xyz.push(pick.x,pick.y,pick.z);centers.push(p.x,p.y,p.z);
+    axes.push(tangent.x,tangent.y,tangent.z);
+    flow.push(x,distance,mid,progress);
+    return id;
+  }
+  function bridge(a,b){
+    for(let i=1;i<b.length;i++)indices.push(a[i-1],a[i],b[i-1],a[i],b[i],b[i-1]);
+  }
+  const length=trunk.getLength();
+  let seam;
+  for(let row=0;row<=steps;row++){
+    const t=row/steps,p=trunk.getPointAt(t),axis=trunk.getTangentAt(t);
+    const side=across.clone().projectOnPlane(axis).normalize();
+    const next=Array.from({length:count+1},(_,k)=>vertexAt(p,axis,side,coord(k),(t-1)*length,0,0));
+    if(seam)bridge(seam,next);
+    seam=next;
+  }
+  order.forEach((index,k)=>{
+    const curve=arms[index],span=curve.getLength(),mid=(coord(k)+coord(k+1))*.5;
+    let last=[seam[k],seam[k+1]];
+    for(let row=1;row<=steps;row++){
+      const t=row/steps,p=curve.getPointAt(t),axis=curve.getTangentAt(t);
+      const side=across.clone().projectOnPlane(axis).normalize();
+      const next=[k,k+1].map(i=>vertexAt(p,axis,side,coord(i),t*span,mid,t));
+      bridge(last,next);last=next;
+    }
+  });
+  const geo=new T.BufferGeometry();
+  for(const [name,array,size] of [['position',xyz,3],['center',centers,3],['axis',axes,3],['flow',flow,4]])
+    geo.setAttribute(name,new T.Float32BufferAttribute(array,size));
+  geo.setIndex(indices);
+  geo.userData={junction,forward,across,order,length};
+  return geo;
+}
+
+// Curves run toward the junction, then away from it. Areas and selected use
+// input order. A selected value of -1 leaves all arms equally illuminated.
+HG.createFork=function(trunkCurve,branchCurves,{radius=1.4,areas=[],selected=-1,dim=false}={}){
+  const count=branchCurves.length;
+  if(count<2||count>4)throw new RangeError('A fork needs two to four outgoing curves');
+  const g=group('Fork');
+  const key='fork/'+radius+'/'+branchCurves.map(curve=>curve.getSpacedPoints(32)
+    .map(p=>p.toArray().join()).join('/')).join('|');
+  const geo=route(g,key,trunkCurve,()=>forkGeometry(trunkCurve,branchCurves,radius));
+  const {junction,forward,across,order,length}=geo.userData;
+  const state=new T.Vector4(0,0,radius,0);
+  const data={state,junction,forward,across,viewport:0,branches:count,trunkLength:length,
+    hues:Array.from({length:4},(_,k)=>tint(areas[order[k]],sand))};
+  const mat=shader('forkRiver',currents+`
+    uniform float branches,trunkLength;
+    uniform vec3 hues[4];
+    varying vec4 river;
+    varying float pixels;
+    void main(){
+      float x=river.x,z=(trunkLength+river.y)/state.z;
+      float band=clamp(.5*(x+1.)*branches,0.,branches-.00001);
+      float index=floor(band);
+      float local=fract(band)*2.-1.;
+      float split=smoothstep(0.,4.*state.z,river.y);
+      float choose=state.x<0.?0.:1.-step(.5,abs(index-state.x));
+      float dim=max(state.w,state.x<0.?0.:.66*split*(1.-choose));
+      float focus=choose*split;
+      vec3 area=index<.5?hues[0]:index<1.5?hues[1]:index<2.5?hues[2]:hues[3];
+      vec3 tint=mix(vec3(.76,.474,.127),area,smoothstep(.76,.98,river.w));
+      float edge=mix(abs(x),abs(local),split);
+      float coverage=1.-smoothstep(.81,1.,edge);
+      vec3 stream=tint;
+      if(pixels>1.){
+        float drift=x+.002*sin(.25*z+state.y*.8+4.*x);
+        float light=mix(exp(-10.*abs(abs(drift)-.57)),exp(-6.*abs(local)),split);
+        float lace=pow(.5+.5*cos(drift*231.+2.*sin(.71*z+4.*x)-state.y*2.),6.);
+        float haze=.19+.81*n(vec3(drift*14.,z*.57-state.y*2.,.4));
+        stream=vec3(.045,.17,.73)*(.24+.9*light)*haze;
+        stream+=mix(vec3(.26,.51,1.),tint,.32+.28*sign(drift))*light*(.64+.93*lace)*haze;
+        stream+=vec3(.7,.84,1.)*pow(light,9.4)*.53;
+        stream+=trails(x,z,16.,2.4,.52)+trails(x,z,9.,36.1,.71);
+        if(pixels>14.){
+          vec2 dust=vec2(x*74.,(z-state.y*4.)*3.);
+          vec2 d=fract(dust)-.5;
+          float spark=hash(dot(floor(dust),vec2(1.,19.)));
+          stream+=trails(x,z,33.,12.3,.45)*.68;
+          stream+=vec3(1.,.72,.43)*step(.83,spark)*exp(-dot(d,d)*32.)*spark;
+        }
+        stream=mix(stream,tint*dot(stream,vec3(.38,.68,.32)),smoothstep(.78,.99,river.w));
+      }
+      stream=stream*(1.+focus*1.6)+focus*vec3(1.,.53,.12)*(.12+.48*exp(-6.*abs(local)));
+      float mask=coverage*clamp(max(max(stream.r,stream.g),stream.b)*3.,.0,1.);
+      vec3 col=stream*coverage/max(.09,mask);
+      col=mix(col,vec3(.022+.29*dot(col,vec3(.21,.72,.07))),dim);
+      gl_FragColor=vec4(col,mask*(1.-.44*dim));
+  `,{...blend,side:T.DoubleSide,toneMapped:false},forkVS);
+  paint(add(g,geo,mat),data);
+  g.setSelected=i=>state.x=order.indexOf(i);
+  g.setDim=v=>state.w=sat(v);
+  g.update=dt=>state.y=(state.y+dt)%1000;
+  g.setSelected(selected);g.setDim(dim);
+  return g;
+};
+
 HG.createHighway=function(curve,{radius=1.4,kept=true}={}){
   if(!kept)return HG.createSuggestedHighway(curve);
   const g=group('Highway:kept');
