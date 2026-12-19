@@ -62,6 +62,9 @@ footer{bottom:12px}.guide{font-size:10px}#hud{display:none}
 aside.ui{z-index:4}aside label select{margin:0;width:132px}
 @media(max-width:1150px){#tabs{top:85px}}
 @media(max-width:680px){#tabs{top:62px}#tabs button{padding:7px;font-size:11px}#areas button{font-size:0;padding:7px;gap:0}}
+.flying #tabs,.flying #areas,.flying footer,.flying .brand,.flying .quality,.flying #pause{display:none}
+.flying header{justify-content:flex-end;z-index:3}
+.flying #settings{opacity:.54}
 </style>
 <div id="status">Preparing the sky…</div>
 <header class="ui">
@@ -75,6 +78,7 @@ aside.ui{z-index:4}aside label select{margin:0;width:132px}
 <button class="glass ui" id="bench" hidden></button><div id="tabs" class="glass ui"></div><div id="areas" class="glass ui"></div>
 <aside class="glass ui" hidden><small>View controls</small>
 <select aria-label="Camera preset" id="preset"></select>
+<p style="color:var(--steel);line-height:1.6">1 Glide · 2 Fork · 3 Lock-on<br>← → Choose a fork</p>
 <section></section>
 <button id="reset">Reset view</button><button id="copy">Copy view link</button>
 <button id="clean">Hide controls · H to restore</button>
@@ -249,6 +253,93 @@ function transitReview(v){
   tag('Expressway  /  3 lanes',x,-975);
   tag('Gateway beam',x,-2080);
 }
+// Example data only. The overlay does not own a clock, controls or navigation.
+// Review the new visor one component at a time with ?study=radar, etc.
+// The regular explorer and map remain independent of this review mode.
+const study=new URLSearchParams(location.search).get('study');
+const scales={neuron:3.08,ladder:2.2,activity:3.4,location:2,radar:2.4,reticle:4,target:1,forks:1};
+const inspecting=Object.hasOwn(scales,study)||['glass','river','startup'].includes(study);
+const flight=inspecting?HG.createVisor(camera):HG.createVisor();
+const origin=new V(3250,-1770,5570);
+let sheet;
+if(inspecting){
+  sheet=document.createElement('canvas');
+  sheet.style.cssText='position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2';
+  document.body.classList.add('clean');
+  document.body.append(sheet);
+}
+function drawStudy(){
+  if(study==='river')return;
+  flight.setBank(.16*Math.sin(time*.58));
+  if(study==='glass'||study==='startup'){
+    flight.setPower(study==='startup'?.5-.5*Math.cos(time*3):1);
+    flight.glass(renderer);return;
+  }
+  const w=Math.round(innerWidth*devicePixelRatio),h=Math.round(innerHeight*devicePixelRatio);
+  if(sheet.width!==w||sheet.height!==h){sheet.width=w;sheet.height=h;}
+  const fixed=study==='target'||study==='forks';
+  const scale=fixed?1:Math.min(innerWidth/1440,innerHeight/840)*scales[study];
+  flight.drawPart(study,sheet,time,scale);
+}
+
+const contact=new V(),marks=[];
+let selectedFork=1;
+function flightScene(v){
+  const at=(x,y,z)=>new V(x,y,-z).add(origin);
+  const fork=index===21,slim=camera.aspect<.8;
+  const dest=index===22?at(26,12,150):at(0,0,76),split=at(0,-5,36);
+  function route(points,area){
+    const road=place(HG.createHighway(new T.CatmullRomCurve3(points),{radius:slim?.6:.93}),0,0);
+    road.setArea('interests',area);return road;
+  }
+  marks.length=0;
+  if(fork){
+    route([at(0,-3.7,1),at(0,-4.3,17),split],'interests').userData.taper.y=.8;
+    const spread=Math.min(1,camera.aspect*.88);
+    for(const side of [-1,1]){
+      const area=side<0?'social':'mental',end=at(side*31*spread,6,86);
+      const curve=[split,at(side*3*spread,-4.3,44),at(side*15*spread,-2.9,56),end];
+      const branch=route(curve,area);
+      branch.userData.taper.x=side*.1;
+      const m=sampleNeuron(side<0?'knowledge':'idea',{mix:{[area]:1}},end.x,end.y,5);
+      m.position.z=end.z;
+      marks.push({point:curve[2],label:side<0?'Tea rituals':'Incense',area,road:branch});
+    }
+  }else{
+    const road=[at(0,-3.7,1),at(slim?0:.05,-4,20),at(slim?-4:-10,-4,53)];
+    if(index===22)road.push(at(5,2,102));
+    route([...road,dest],'mental');
+    const m=sampleNeuron(v.Stage,v,dest.x,dest.y,9);
+    m.position.z=dest.z;
+    contact.copy(dest);
+  }
+  flight.setLocation(['Hobbies','Cooking','Dhoop']);
+  flight.setNeuron({name:'Dhoop',stage:v.Stage,mix:v.mix});
+  flight.setLadder({current:v.Stage,dates:['08 Jan','12 Jan','24 Jan','05 Feb','19 Feb','22 Feb','06 Mar','14 Mar']});
+  flight.setActivity([2,3,1,4,2,6,8,4,3,1,2,4,3,8,5,11,7,3,4,1,3,6,4,7,10,5,4,8,6,9]);
+  const points=Array.from({length:56},(_,i)=>{
+    const a=i*2.4+.24*Math.sin(i*41),d=.18+.7*Math.sqrt(i/56)+.09*Math.cos(i*73);
+    return {x:d*Math.sin(a),y:d*Math.cos(a),area:areas[i%6],kind:i%7?'neuron':'sphere'};
+  });
+  flight.setRadar({points,heading:.57,sphere:21});
+  flight.setReticle(true);
+}
+const projected=new V(),lock={label:'Dhoop'};
+function projectHUD(){
+  function project(point,out){
+    projected.copy(point).project(camera);
+    out.x=(1+projected.x)*innerWidth/2;out.y=(1-projected.y)*innerHeight/2;
+    return Math.abs(projected.z)<1;
+  }
+  lock.distance=camera.position.distanceTo(contact);
+  lock.radius=4.5*innerHeight*camera.projectionMatrix.elements[5]/lock.distance;
+  flight.setTarget(index===20&&project(contact,lock)?lock:null);
+  for(const m of marks){
+    m.visible=project(m.point,m);
+    if(inspecting){m.x-=innerWidth/2;m.y-=innerHeight/2;}
+  }
+  flight.setForks(marks,selectedFork);
+}
 function sync(v,dt){
   const mix=v.mix=Object.fromEntries(areas.map(a=>[a,v[a]]));
   const ranked=areas.filter(a=>mix[a]>0).sort((a,b)=>mix[b]-mix[a]);
@@ -279,12 +370,14 @@ function sync(v,dt){
     $('#bars').replaceChildren(...areas.filter(a=>mix[a]>0).map(a=>{
       const el=document.createElement('i');el.style.flex=mix[a];el.style.background=HG.areas[a];return el;
     }));
+    flight.setForks([]);
     clearGallery();
     if(index===11)transport(v);
     if(index===12||index===13)compare(v,mix);
     if(index===14||index===15)benchmark(v,mix);
     if(index===16)patchReview(v);
-    if(index>=17)transitReview(v);
+    if(index>=20)flightScene(v);
+    else if(index>=17)transitReview(v);
     for(const m of gallery.children)m.update?.(time-dt,camera);
     galleryKey=key;
     [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.lead));
@@ -299,6 +392,7 @@ function sync(v,dt){
     if(m.name==='Note')m.setHover(v['Note hover']);
     m.update?.(dt,camera);
   }
+  if(index>=20)projectHUD();
   ship.setBank(v.Bank);ship.setThrust(v.Thrust);ship.update(dt);
 }
 
@@ -314,7 +408,9 @@ const presets=[
    {financial:.25,mental:.2,social:.18,family:.15,physical:.12,interests:.1}],
  ['Transit · Runways',new V(3800,0,0),5650,{mental:.7}],
  ['Transit · Hardware',new V(3800,0,0),5650,{Bank:-.43,Thrust:.85}],
- ['Transit · Distance',new V(3800,0,0),5650,{mental:.7}]
+ ['Transit · Distance',new V(3800,0,0),5650,{mental:.7}],
+ ...['Lock-on','Fork','Glide'].map(name=>['Flight HUD · '+name,origin.clone().add(new V(0,0,-76)),76,
+   {Stage:'idea',interests:.44,mental:.25,social:.13,financial:.08,physical:.06,family:.04}])
 ];
 const nav=$('nav'),select=$('#preset');
 presets.forEach(([name],i)=>{
@@ -350,6 +446,7 @@ function build(){
   core.update(time);star.update(time);note.update(time);
 }
 function resize(){
+  if(index>=20)galleryKey='';
   measurement=null;
   renderer.setPixelRatio(Math.min(devicePixelRatio,{low:1,medium:1.5,high:2}[quality]));
   renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
@@ -382,9 +479,14 @@ for(const [name,val] of Object.entries(defaults)){
   $('section').append(l);controls[name]=el;
 }
 function values(){return Object.fromEntries(Object.entries(controls).map(([k,e])=>[k,e.type==='checkbox'?e.checked:e.tagName==='SELECT'?e.value:+e.value]));}
+let previousView;
 function view(i,custom={}){
   measurement=null;count=0;stamp=performance.now();index=i;const [,target,distance,state]=presets[i];
   select.value=i;
+  if(inspecting||paused||(saved&&previousView===undefined))flight.setPower(i>=20?1:0);else flight.setPower(i>=20);
+  previousView=i;
+  document.body.classList.toggle('flying',i>=20);
+  if(i>=20){$('aside').hidden=true;$('#settings').classList.remove('on');}
   nav.hidden=i>=11;swatches.hidden=i<11||i===13||(i>=14&&i<=16);
   $('#bench').hidden=i!==14&&i!==15;
   $('#bench').textContent=i===14?'40 Spheres · 400 Neurons · 400 Notes   /   Move closer →':'← Whole mind   /   Same 840 assets';
@@ -395,7 +497,7 @@ function view(i,custom={}){
     if(el.type==='checkbox')el.checked=vals[k];else el.value=vals[k];
   }
   orbit.target.copy(target);camera.position.copy(target);
-  camera.position.z+=distance*Math.max(1,(i>=11?1.64:i===0?1.56:.93)/camera.aspect);
+  camera.position.z+=distance*(i>=20?1:Math.max(1,(i>=11?1.64:i===0?1.56:.93)/camera.aspect));
   if(i===1)camera.position.z=20000;
   orbit.update();
 }
@@ -409,13 +511,19 @@ function pause(v){
 $('#pause').onclick=()=>pause(!paused);
 $('#clean').onclick=()=>document.body.classList.toggle('clean');
 addEventListener('keydown',e=>{
+  if(!inspecting&&!e.altKey&&!e.metaKey&&!e.ctrlKey&&!e.target.closest('input,select,textarea')){
+    if(index===21&&['ArrowLeft','ArrowRight'].includes(e.key)){
+      selectedFork=e.key==='ArrowLeft'?0:1;e.preventDefault();
+    }
+    if(['1','2','3'].includes(e.key))view([22,21,20][Number(e.key)-1]);
+  }
   if(e.key==='h'||e.key==='H'||(e.key==='Escape'&&document.body.classList.contains('clean')))$('#clean').click();
   if(e.code==='Space'&&e.target===document.body){e.preventDefault();pause(!paused);}
 });
 addEventListener('dblclick',()=>document.body.classList.remove('clean'));
 $('#copy').onclick=async()=>{
   pause(true);
-  const data={index,quality,time,phase:core.getPhase(),values:values(),eye:camera.position.toArray(),target:orbit.target.toArray(),viewport:[innerWidth,innerHeight]};
+  const data={index,selectedFork,quality,time,phase:core.getPhase(),values:values(),eye:camera.position.toArray(),target:orbit.target.toArray(),viewport:[innerWidth,innerHeight]};
   const link=location.href.split('#')[0]+'#view='+encodeURIComponent(JSON.stringify(data));
   try{await navigator.clipboard.writeText(link);$('#copy').textContent='Copied';setTimeout(()=>$('#copy').textContent='Copy view link',1600);}
   catch{prompt('Copy this view',link);}
@@ -439,8 +547,9 @@ orbit.addEventListener('start',()=>measurement=null);
 document.addEventListener('visibilitychange',()=>measurement=null);
 let saved;
 try{if(location.hash.startsWith('#view='))saved=JSON.parse(decodeURIComponent(location.hash.slice(6)));}catch{}
-time=saved?.time||0;
+time=saved?.time||0;selectedFork=saved?.selectedFork??1;
 change(saved?.quality||(mobile?'low':'medium'));view(saved?.index||0,saved?.values);pause(!!saved);
+if(inspecting)view(study==='forks'?21:20);
 if(saved?.phase)core.setPhase(saved.phase);
 if(saved){camera.position.fromArray(saved.eye);orbit.target.fromArray(saved.target);orbit.update();}
 addEventListener('resize',resize);
@@ -466,7 +575,13 @@ function frame(now){
   const hud=$('#hud'),x=(screen.x+1)*innerWidth/2,y=(1-screen.y)*innerHeight/2;
   hud.hidden=!v.Callout||index!==0||x>innerWidth-230||x<0||y<170||y>innerHeight||screen.z>1;
   hud.style.left=x+'px';hud.style.top=y+'px';
+  if(inspecting&&scales[study]>1){
+    gallery.visible=false;
+    camera.position.set(0,0,37000);camera.lookAt(6000,3000,43000);camera.updateMatrixWorld();
+  }
+  if(!inspecting){flight.setBank(v.Bank);flight.update(dt);}
   renderer.render(scene,camera);
+  if(inspecting)drawStudy();
   if(v.Cursor){
     Object.assign(cursorCam,{left:-innerWidth/2,right:innerWidth/2,top:innerHeight/2,bottom:-innerHeight/2});
     cursorCam.updateProjectionMatrix();
