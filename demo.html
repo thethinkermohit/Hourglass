@@ -212,6 +212,43 @@ function benchmark(v,mix){
     }
   }
 }
+// Matched cameras for evaluating endpoint colour, subpixel paths and metalwork.
+function transitReview(v){
+  if(index===18){
+    const gate=place(HG.createDoorway({width:1660,height:1440,label:'Clinic',primary:v.lead}),2260,0);
+    gate.rotation.set(-.14,-.33,0);
+    const portal=place(HG.createGateway({radius:985,toSun:true}),4710,0);
+    portal.rotation.y=-.27;
+    const craft=place(HG.createShip(),7270,85,894);
+    craft.rotation.z=-.42;
+    ['Doorway','Gateway','Ship'].forEach((s,i)=>tag(s,[2260,4710,7270][i],-1510));
+    return;
+  }
+  const far=index===19,scale=far?1:12,x=4660;
+  const a=v.lead||'interests',b=v.next||'financial';
+  const width=6000/scale;
+  const road=place(HG.createHighway(path(width,900/scale),{radius:2.4}),x,1450,scale);
+  road.setArea(a,b);
+  place(HG.createSuggestedHighway(path(width,510/scale)),x,940,scale);
+  for(const [side,area] of [[-1,a],[1,b]]){
+    const star=sampleNeuron('idea',{mix:{[area]:1}},x+side*3000,1450,290);
+    star.position.z=90;
+  }
+  const tube=place(HG.createExpressway(path(width,-820/scale),{lanes:3}),x,-80,scale);
+  tube.rotation.x=1.26;
+  for(const curve of tube.laneCurves){
+    const lane=place(HG.createHighway(curve,{radius:1.45}),x,-80,scale);
+    lane.rotation.x=tube.rotation.x;lane.setArea(a,b);
+  }
+  for(const side of [-1,1]){
+    const ring=place(HG.createGateway({radius:335,toSun:side===1}),x+side*3000,-1600);
+    ring.rotation.y=-side*.89;
+  }
+  place(HG.createGatewayBeam(path(6000)),x,-1600);
+  tag('Highway  /  Suggested',x,675);
+  tag('Expressway  /  3 lanes',x,-975);
+  tag('Gateway beam',x,-2080);
+}
 function sync(v,dt){
   const mix=v.mix=Object.fromEntries(areas.map(a=>[a,v[a]]));
   const ranked=areas.filter(a=>mix[a]>0).sort((a,b)=>mix[b]-mix[a]);
@@ -247,6 +284,7 @@ function sync(v,dt){
     if(index===12||index===13)compare(v,mix);
     if(index===14||index===15)benchmark(v,mix);
     if(index===16)patchReview(v);
+    if(index>=17)transitReview(v);
     for(const m of gallery.children)m.update?.(time-dt,camera);
     galleryKey=key;
     [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.lead));
@@ -273,7 +311,10 @@ const presets=[
  ...['Collection','Stages','Colours','Benchmark'].map(name=>[name,new V(3800,0,0),6062,{}]),
  ['Benchmark · Close',new V(4760,20,0),891,{}],
  ['Spike patches & Wisdom rings',new V(3800,0,0),6062,
-   {financial:.25,mental:.2,social:.18,family:.15,physical:.12,interests:.1}]
+   {financial:.25,mental:.2,social:.18,family:.15,physical:.12,interests:.1}],
+ ['Transit · Runways',new V(3800,0,0),5650,{mental:.7}],
+ ['Transit · Hardware',new V(3800,0,0),5650,{Bank:-.43,Thrust:.85}],
+ ['Transit · Distance',new V(3800,0,0),5650,{mental:.7}]
 ];
 const nav=$('nav'),select=$('#preset');
 presets.forEach(([name],i)=>{
@@ -344,10 +385,10 @@ function values(){return Object.fromEntries(Object.entries(controls).map(([k,e])
 function view(i,custom={}){
   measurement=null;count=0;stamp=performance.now();index=i;const [,target,distance,state]=presets[i];
   select.value=i;
-  nav.hidden=i>=11;swatches.hidden=i<11||i===13||i>=14;
+  nav.hidden=i>=11;swatches.hidden=i<11||i===13||(i>=14&&i<=16);
   $('#bench').hidden=i!==14&&i!==15;
   $('#bench').textContent=i===14?'40 Spheres · 400 Neurons · 400 Notes   /   Move closer →':'← Whole mind   /   Same 840 assets';
-  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i===16?2:i<11?0:Math.min(4,i-10))));
+  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i>=17?1:i===16?2:i<11?0:Math.min(4,i-10))));
   [...nav.children].forEach((b,j)=>b.classList.toggle('on',i===j));
   const vals={...defaults,...state,...custom};
   for(const [k,el] of Object.entries(controls)){
@@ -359,7 +400,7 @@ function view(i,custom={}){
   orbit.update();
 }
 $('#bench').onclick=()=>view(index===14?15:14,values());
-select.onchange=()=>+select.value===16?view(16):inspect(+select.value);
+select.onchange=()=>+select.value>=16?view(+select.value):inspect(+select.value);
 $('#reset').onclick=()=>view(index);
 $('#settings').onclick=()=>{const panel=$('aside');panel.hidden=!panel.hidden;$('#settings').classList.toggle('on',!panel.hidden);};
 function pause(v){
@@ -381,7 +422,7 @@ $('#copy').onclick=async()=>{
 };
 let last=performance.now(),stamp=last,count=0,measurement=null;
 function measure(now){
-  if(document.hidden||paused||index<14){measurement=null;return;}
+  if(document.hidden||paused||index<14||index>15){measurement=null;return;}
   if(!measurement)measurement={warm:10,start:0,frames:0};
   const m=measurement;
   if(m.warm>0){m.warm--;m.start=now;return;}

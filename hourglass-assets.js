@@ -1208,49 +1208,96 @@ function roadState(g,dim){
   g.update=dt=>data.state.y=(data.state.y+dt)%1000;
   return data;
 }
-const tubeVS='varying vec2 road;'+vertex.replace('p=position;',`
-  road=uv;
-  vec3 point=position+normal*state.x*state.z*.19;
-  p=position;`).replace('vec4(position,','vec4(point,');
+// Expand only subpixel paths in the vertex shader. The original tubes remain
+// available for picking. Use linear area pigments with no ACES hue shift.
+const runwayVS=`
+uniform vec4 state;
+uniform float viewport;
+varying vec2 road;
+varying float pixels;
+`+vertex.replace('gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);',`
+ road=uv;
+ vec4 eye=viewMatrix*vec4(w,1.);
+ float scale=length(mat3(modelMatrix)*normal);
+ float density=viewport*scale/(isOrthographic?1.:max(.5,-eye.z));
+ pixels=density*state.z;
+ float radius=max(state.z,.94/max(density,.00001))*(1.+state.x*.19);
+ eye.xyz+=mat3(viewMatrix*modelMatrix)*normal*(radius-state.z);
+ gl_Position=projectionMatrix*eye;`);
+function runway(g,curve,data,radius,kind){
+  const beam=kind==='beam',rail=kind==='rail';
+  const pathData=Object.assign(Object.create(data),{viewport:0,span:curve.getLength()});
+  // Rails share the conduit state. Its z component stores the rail radius.
+  data.state.z=radius;
+  const geo=route(g,kind+radius,curve,()=>new T.TubeGeometry(curve,beam||rail?48:32,radius,rail||beam?6:8,false));
+  const mat=shader(kind+'Runway',pigments+`
+    varying vec2 road;
+    varying float pixels;
+    uniform float span;
+    void main(){
+      float u=road.x;
+      float face=abs(dot(normalize(N),isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-w)));
+      float fine=smoothstep(1.,5.,pixels);
+      float endZone=smoothstep(.03,.17,min(u,1.-u));
+      vec3 gold=vec3(.76,.474,.127);
+      vec3 blue=vec3(.275,.381,.51);
+      vec3 c=${rail?'blue':beam?'gold':'mix(u<.5?first:second,gold,endZone)'};
+      float repeats=max(3.,span/${beam?'64.':rail?'52.':'27.'});
+      float phase=u*repeats-state.y*${beam?'.29':'.83'};
+      float packet=abs(fract(phase)-.5);
+      float mask=1.;
+      ${beam?`
+      // Average the gaps once a dash projects to less than a pixel.
+      float resolved=smoothstep(.5,3.,64.*pixels/state.z);
+      mask=mix(.54,1.-smoothstep(.235,.285,packet),resolved);
+      if(mask<.01)discard;`:''}
+      float pulse=mix(.11,1.-smoothstep(.06,.16,packet),smoothstep(2.,7.,pixels*span/(state.z*repeats)));
+      float stripe=mix(.42,pow(face,18.),fine);
+      float trim=1.-smoothstep(.025,.085,abs(face-.49));
+      float level=mix(1.19,.22+.54*face+.62*stripe+.64*trim,fine);
+      float boost=(.58*state.x+1.35*pulse)*endZone;
+      c*=level+.23*state.x+boost*(.45+.55*stripe);
+      c+=sqrt(c)*(.07+.19*pulse)*endZone*(.32+stripe);
+      gl_FragColor=vec4(fadeArea(c),mask*${beam?'.82':'1.'}*(1.-.44*state.w));
+  `,{toneMapped:false,...(beam?blend:{})},runwayVS);
+  paint(add(g,geo,mat),pathData);
+}
 HG.createHighway=function(curve,{radius=1.4,kept=true}={}){
   if(!kept)return HG.createSuggestedHighway(curve);
-  const g=group('Highway:kept'),data=roadState(g);
-  data.state.z=radius;data.distance=curve.getLength();
-  const geo=route(g,'tube'+radius,curve,()=>new T.TubeGeometry(curve,32,radius,7,false));
-  const mat=shader('road',pigments+`
-    varying vec2 road;uniform float distance;
-    void main(){
-      float dash=1.-smoothstep(.065,.15,abs(fract(road.x*max(3.,distance/27.)-state.y*.83)-.5));
-      float edge=abs(dot(normalize(N),normalize(cameraPosition-w)));
-      vec3 c=mix(vec3(.77,.43,.105),first,1.-smoothstep(.0,.14,road.x));
-      c=mix(c,second,smoothstep(.86,1.,road.x));
-      gl_FragColor=vec4(fadeArea(c*(.28+.75*edge+dash*2.3+state.x)),1.);
-  `,{},'uniform vec4 state;'+tubeVS);
-  paint(add(g,geo,mat),data);
+  const g=group('Highway:kept');
+  runway(g,curve,roadState(g),radius,'road');
   return g;
 };
-function dotted(curve,beam){
-  const g=group(beam?'GatewayBeam':'Highway:suggested'),data=roadState(g);
-  const geo=route(g,beam?'beam':'dots',curve,()=>{
-    const count=Math.max(8,Math.min(2000,Math.ceil(curve.getLength()/(beam?30:5))));
-    const geometry=new T.BufferGeometry().setFromPoints(curve.getSpacedPoints(count));
-    if(beam)geometry.setAttribute('along',new T.Float32BufferAttribute(Array.from({length:count+1},(_,i)=>i),1));
-    return geometry;
+HG.createSuggestedHighway=curve=>{
+  const g=group('Highway:suggested'),data=roadState(g);
+  const length=curve.getLength(),count=Math.max(8,Math.min(2000,Math.ceil(length/5)));
+  data.viewport=0;data.spacing=length/count;
+  const geo=route(g,'dots',curve,()=>{
+    const points=new T.BufferGeometry().setFromPoints(curve.getSpacedPoints(count));
+    points.setAttribute('ordinal',new T.Float32BufferAttribute(Array.from({length:count+1},(_,i)=>i),1));
+    return points;
   });
-  const mat=beam?shader('beam',pigments+`
-    varying float t;
+  // Retain a nested subset of the dots as their projected spacing shrinks.
+  const pointVS='attribute float ordinal;uniform float viewport,spacing;uniform vec4 state;'+
+    vertex.replace('p=position;',`
+      float depth=-(modelViewMatrix*vec4(position,1.)).z;
+      float gap=spacing*length(modelMatrix[0].xyz)*viewport/(isOrthographic?1.:max(.5,depth));
+      float stride=exp2(max(0.,ceil(log2(6./max(.001,gap)))));
+      if(mod(ordinal,stride)>.5){gl_Position=vec4(2.,2.,2.,1.);return;}
+      gl_PointSize=3.+state.x;p=position;`);
+  paint(add(g,geo,shader('suggest',pigments+`
     void main(){
-      gl_FragColor=vec4(fadeArea(vec3(1.,.6,.18)),.72*step(.46,fract(t*.5-state.y*.29)));
-  `,blend,'attribute float along;varying float t;'+vertex.replace('p=position;','t=along;p=position;')):
-    shader('suggest',pigments+`
-      void main(){
-        gl_FragColor=vec4(fadeArea(vec3(.29,.44,.63)),1.-smoothstep(.32,.5,length(gl_PointCoord-.5)));
-    `,blend,'uniform vec4 state;'+vertex.replace('p=position;','gl_PointSize=3.+state.x;p=position;'));
-  paint(add(g,geo,mat,1,beam?T.Line:T.Points),data);
+      float r=length(gl_PointCoord-.5);
+      vec3 c=vec3(.34,.53,.78)*(1.+state.x+.65*exp(-18.*r*r));
+      gl_FragColor=vec4(fadeArea(c),(1.-smoothstep(.29,.5,r))*(1.-.5*state.w));
+  `,{...blend,toneMapped:false},pointVS),1,T.Points),data);
   return g;
-}
-HG.createSuggestedHighway=curve=>dotted(curve,false);
-HG.createGatewayBeam=curve=>dotted(curve,true);
+};
+HG.createGatewayBeam=curve=>{
+  const g=group('GatewayBeam');
+  runway(g,curve,roadState(g),.76,'beam');
+  return g;
+};
 
 HG.createExpressway=function(curve,{lanes=1,halfWidth=8*lanes+10,dim=false}={}){
   const g=group('Expressway'),data=roadState(g,dim);
@@ -1269,58 +1316,101 @@ HG.createExpressway=function(curve,{lanes=1,halfWidth=8*lanes+10,dim=false}={}){
   paint(add(g,shell,shader('conduit',pigments+`
     void main(){
       float rim=pow(1.-abs(dot(normalize(N),normalize(cameraPosition-w))),2.);
-      gl_FragColor=vec4(fadeArea(vec3(.26,.43,.68)),(.12+.32*rim+.1*state.x)*(1.-.61*state.w));
+      gl_FragColor=vec4(fadeArea(vec3(.26,.43,.68)),(.048+.23*rim+.05*state.x)*(1.-.61*state.w));
   `,{...blend,side:T.DoubleSide})),data);
   for(const sign of [-1,1]){
-    const path=offset(sign*halfWidth);
-    const rail=route(g,'rail',path,()=>new T.TubeGeometry(path,48,.82,5));
-    paint(add(g,rail,shader('rail',pigments+`
-      void main(){
-        gl_FragColor=vec4(fadeArea(vec3(.43,.7,1.)*(1.+state.x)),1.-.6*state.w);
-    `,blend)),data);
+    runway(g,offset(sign*halfWidth),data,.82,'rail');
   }
   return g;
 };
 function caption(g,text,y){
   if(text){g.label=HG.createLabel(text,{size:15});g.label.position.y=y;g.add(g.label);}
 }
+// Sunlit brushed metal with a broad sky reflection and a tight polished edge.
+// Finish IDs are baked into shared meshes, including the cursor assembly.
+const alloy=pigments+`
+vec3 metal(vec3 base,float polish){
+  vec3 normal=normalize(N);
+  vec3 eye=isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-w);
+  vec3 light=normalize(keyPos-w+vec3(.0001));
+  float diffuse=max(0.,dot(normal,light));
+  float edge=pow(clamp(1.-abs(dot(eye,normal)),0.,1.),3.);
+  float highlight=pow(max(0.,dot(normal,normalize(eye+light))),mix(14.,85.,polish));
+  vec3 reflection=textureCube(skyMap,reflect(-eye,normal)).rgb;
+  float brush=budget>.0?n(p*vec3(65.,380.,85.))-.5:0.;
+  return base*(.29+.83*diffuse+.46*edge+.08*brush+.34*state.x)
+       +(.3+.7*polish)*(.15*edge+1.3*highlight+reflection*.34);
+}
+`;
 // Frames and discs lie in XY. Aim local +Z down the connection.
 HG.createDoorway=function({width,height,label,dim=false,primary}){
   const g=group('Doorway'),data=roadState(g,dim);
   data.first=tint(primary,steel);
-  const bar=shared('bar',()=>new T.BoxGeometry());
+  const bar=shared('airlock',()=>{
+    const section=new T.Shape();
+    section.moveTo(-.4,-.7);section.lineTo(.4,-.7);
+    section.lineTo(.4,.7);section.lineTo(-.4,.7);section.closePath();
+    return new T.ExtrudeGeometry(section,{depth:.88,bevelSize:.10,bevelThickness:.06,bevelSegments:2})
+      .translate(0,0,-.44).rotateX(Math.PI/2);
+  });
   const thickness=Math.min(width,height)*.054;
+  const mat=shader('frame',alloy+`
+    void main(){
+      float x=abs(p.x),y=abs(p.y);
+      float socket=smoothstep(.29,.30,y)*(1.-smoothstep(.426,.43,y));
+      vec3 c=metal(vec3(.27,.39,.55)*(.8-.55*socket),.71);
+      if(x<.23)c*=.32;
+      if(x<.135)c=first*(1.1+.55*state.x);
+      if(x<.067&&socket>.5)c*=.23;
+      if(x>.29&&x<.35)c+=vec3(.34,.58,.91);
+      if(socket>.5&&fract(y*66.)<.31)c*=.24;
+      if(y>.448&&y<.465)c=vec3(1.,.65,.19);
+      gl_FragColor=vec4(fadeArea(c),1.-.48*state.w);
+  `,{...blend,toneMapped:false});
   for(let i=0;i<4;i++){
     const vertical=i<2,sign=i%2?1:-1;
-    const m=paint(add(g,bar,shader('frame',pigments+`
-      void main(){
-        vec3 c=abs(p.x)<.12||abs(p.y)<.12?first:vec3(.2,.31,.49);
-        gl_FragColor=vec4(mineral(c,normalize(N),.32),1.-.48*state.w);
-    `,blend)),data);
+    const m=paint(add(g,bar,mat),data);
     m.position.set(vertical?sign*width/2:0,vertical?0:sign*height/2,0);
-    m.scale.set(vertical?thickness:width+thickness,vertical?height:thickness,thickness*1.6);
+    m.scale.set(thickness,vertical?height-thickness:width+thickness,thickness);
+    if(!vertical)m.rotation.z=Math.PI/2;
   }
   caption(g,label?'→ '+label:'',height*.7);
   return g;
 };
 HG.createGateway=function({radius=66,label,toSun=false}={}){
   const g=group('Gateway'),data=roadState(g);
-  data.state.z=toSun?1:-1;
-  paint(add(g,shared('portal',()=>new T.TorusGeometry(1,.079,12,80)),shader('portalGold',pigments+`
+  data.state.z=toSun?1:-1;data.viewport=0;
+  paint(add(g,shared('portal',()=>new T.TorusGeometry(1,.079,16,96)),shader('portalGold',alloy+`
     void main(){
-      vec3 c=vec3(1.,.56,.13)*(.6+pow(abs(N.z),9.)+.35*N.y);
+      float phase=fract(atan(p.y,p.x)*3.81972+.5);
+      float joint=abs(phase-.5);
+      float band=abs(length(p.xy)-1.);
+      vec3 c=metal(vec3(.81,.48,.14),.86);
+      if(joint<.065)c*=.24;
+      if(band<.024)c*=.29;
+      if(band<.009&&joint>.09)c=vec3(1.75,.91,.27);
+      if(joint<.032&&band>.03)c=vec3(.5,.81,1.18);
+      c+=vec3(.95,.45,.09)*smoothstep(.05,.08,1.-length(p.xy));
       gl_FragColor=vec4(fadeArea(c),1.);
   `),radius),data);
-  paint(add(g,shared('mouth',()=>new T.CircleGeometry(1,80)),shader('vortex',pigments+`
+  paint(add(g,shared('mouth',()=>new T.CircleGeometry(1,96)),shader('vortex',pigments+`
+    uniform float viewport;varying float radiusWorld;
     void main(){
       float r=length(p.xy);
       float a=atan(p.y,p.x)*state.z+log(r+.06)*3.4+state.y*.72;
       vec3 q=vec3(cos(a),sin(a),r*4.+state.y*.28);
-      float f=fb(q*3.);
+      float f=n(q*3.);
+      if(budget>.0&&viewport*radiusWorld>55.*(isOrthographic?1.:length(cameraPosition-w)))
+        f=fb(q*3.);
       vec3 env=textureCube(skyMap,normalize(vec3(q.xy,1.-r))).rgb;
-      vec3 c=env*env+vec3(.13,.27,.49)*pow(f,2.)+vec3(1.,.53,.13)*(pow(f,5.)*6.+pow(r,12.));
-      gl_FragColor=vec4(fadeArea(c*smoothstep(.12,.44,r)),1.);
-  `,{side:T.DoubleSide}),radius),data);
+      float filament=pow(max(0.,.5+.5*sin(a*6.+f*9.)),6.);
+      vec3 c=env*env+vec3(.12,.3,.61)*f*f*(.7+filament*2.);
+      c+=vec3(1.,.54,.14)*(pow(f,5.)*3.+pow(r,18.)*2.+filament*f*.22);
+      c*=smoothstep(.11,.46,r);
+      c+=vec3(.29,.48,.74)*exp(-70.*abs(r-.18));
+      gl_FragColor=vec4(fadeArea(c),1.);
+  `,{side:T.DoubleSide},'varying float radiusWorld;'+vertex.replace('p=position;',
+    'radiusWorld=length(modelMatrix[0].xyz);p=position;')),radius),data);
   const tick=g.update;g.update=dt=>tick(dt*(1-.8*data.state.w));
   caption(g,label,radius*1.32);
   return g;
@@ -1329,29 +1419,61 @@ HG.createGateway=function({radius=66,label,toSun=false}={}){
 HG.createShip=function(){
   const g=group('Ship'),data=style(g);
   const geo=shared('craft',()=>assembly(piece=>{
-    piece(new T.CylinderGeometry(.045,.24,2.3,8),0);
-    piece(new T.ConeGeometry(.13,.64,8),2,0,.24,.124);
+    const oval=(x,y,z)=>new T.SphereGeometry(1,16,10).scale(x,y,z);
+    piece(oval(.214,1.14,.165),0,0,.02);
+    piece(oval(.132,.4,.095),3,0,.24,.121);
+    piece(oval(.109,.345,.102),2,0,.25,.13);
     for(const sign of [-1,1]){
       const wing=new T.Shape();
-      wing.moveTo(0,.55);wing.lineTo(sign*.91,-.89);wing.lineTo(0,-.67);wing.closePath();
-      piece(new T.ExtrudeGeometry(wing,{depth:.09,bevelEnabled:false}),1);
+      wing.moveTo(0,.56);wing.lineTo(sign*.88,-.71);wing.lineTo(sign*.91,-.89);
+      wing.lineTo(sign*.32,-.67);wing.lineTo(0,-.86);wing.closePath();
+      piece(new T.ExtrudeGeometry(wing,{depth:.049,bevelThickness:.025,bevelSize:.023,bevelSegments:1}),1,0,0,-.028);
+      piece(new T.BoxGeometry(.033,1.27,.05),0,sign*.455,-.177,.041,sign*.60);
+      piece(oval(.056,.15,.055),4,sign*.83,-.727,.01,sign*.32);
+      piece(new T.CylinderGeometry(.052,.087,.68,10),1,sign*.177,-.73,.025);
+      piece(new T.CylinderGeometry(.088,.073,.098,10),4,sign*.177,-1.08,.025);
     }
-    piece(new T.BoxGeometry(.075,.57,.36),1,0,-.77,.25);
+    piece(new T.BoxGeometry(.06,.57,.26),1,0,-.68,.21);
+    piece(new T.BoxGeometry(.026,.56,.03),3,0,-.68,.349);
   }));
-  paint(add(g,geo,shader('hull',`
+  paint(add(g,geo,shader('hull',alloy+`
     varying float finish;
     void main(){
-      vec3 c=finish<.5?vec3(1.,.86,.59):finish<1.5?vec3(.27,.43,.67):vec3(.03,.06,.11);
-      gl_FragColor=vec4(c*(.7+.42*N.z+.33*N.x),1.);
+      vec3 base=finish<.5?vec3(1.,.85,.59):finish<1.5?vec3(.12,.23,.39):
+        finish<2.5?vec3(.016,.057,.105):vec3(.85,.48,.12);
+      vec3 c=metal(base,finish==2.?1.:.49)*.74+base*(.14+.11*max(N.z,0.));
+      if(finish==1.){
+        // Inset wing panels, dark nacelle collars and a steel fin.
+        float x=abs(p.x),sweep=x+.61*p.y;
+        if(x>.25){
+          float seam=min(abs(sweep-.205),abs(x-.38));
+          c*=.62+.35*smoothstep(.005,.016,seam);
+          if(p.y<-.55&&x<.68)c*=.42+.27*step(.5,fract(x*37.));
+          if(x>.69)c*=.54;
+        }else if(p.y<-.64){
+          c*=.36+.32*step(.19,fract(p.y*13.));
+        }
+      }
+      if(finish<.5&&p.y<-.22)c*=.77+.23*step(.06,fract(p.y*6.));
+      if(finish==2.)c+=vec3(.035,.092,.15)*pow(max(0.,N.z),5.);
+      if(finish>3.5)c=vec3(1.,.59,.14)*(.81+state.x);
+      gl_FragColor=vec4(fadeArea(c),1.);
   `,{side:T.DoubleSide},partVS)),data);
   const exhaust=visual(paint(add(g,quad(),shader('exhaust',`
     void main(){
-      float f=max(0.,1.-length(p.xy));
-      gl_FragColor=vec4(vec3(1.,.61,.16),f*(.6+state.x));
+      float t=1.-p.y;
+      float nozzle=abs(abs(p.x)-.49);
+      float jet=exp(-nozzle*nozzle*(35.+95.*t)-2.2*t);
+      float halo=exp(-5.*p.x*p.x-3.8*t)*smoothstep(0.,.18,t);
+      gl_FragColor=vec4(vec3(1.35,.7,.17),(jet+.48*halo)*(.72+state.x)*(1.-state.w*.64));
   `,glow)),data));
   g.setBank=r=>g.rotation.y=r;
-  g.setThrust=v=>{data.state.x=sat(v);exhaust.scale.set(.36,.35+data.state.x*.82,1);exhaust.position.y=-1.2-.3*data.state.x;};
-  g.setThrust(0);g.update=dt=>{data.state.y+=dt;exhaust.scale.x=.36+.015*Math.sin(data.state.y*23);};
+  g.setThrust=v=>{
+    data.state.x=sat(v);
+    exhaust.scale.set(.36,.24+data.state.x*.63,1);
+    exhaust.position.y=-1.07-exhaust.scale.y;
+  };
+  g.setThrust(0);g.update=dt=>{data.state.y+=dt;exhaust.scale.x=.36+.01*Math.sin(data.state.y*23);};
   return g;
 };
 })(window.THREE);
