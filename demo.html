@@ -189,14 +189,25 @@ function compare(v,mix){
   tag(stages?'Stages':'Life areas',0,-1230);
   tag(stages?'Mix · Active · Dormant':'Sphere · Neuron · Note',0,-1530);
 }
+// Fixed off-axis positions reproduce the previous halo drift at both ends.
+function patchReview(v){
+  for(const [stage,x,y,dormant] of [
+    ['project',2450,1220,false],['content',6700,1220,false],
+    ['wisdom',2450,-1050,false],['wisdom',6700,-1050,true]
+  ]){
+    const m=sampleNeuron(stage,v,x,y,stage==='wisdom'?675:865);
+    m.userData.sleep=dormant;
+    tag(cap(stage)+(dormant?' · dormant':''),x,y-1000);
+  }
+}
 function benchmark(v,mix){
   // One population, two cameras. Ten small stars and ten Notes per world.
   for(let i=0;i<40;i++){
     const x=1790+(i%8)*990,y=2140-Math.floor(i/8)*1060;
-    sampleSphere('musing',i===19?mix:{[areas[i%6]]:1},x,y,312,i);
+    sampleSphere(v.Stage,i===19?mix:{[areas[i%6]]:1},x,y,312,i);
     for(let j=0;j<10;j++){
       const opts={...v,mix:{[areas[(i+j)%6]]:1}};
-      sampleNeuron('musing',opts,x+(j-4.5)*78,y-337,33);
+      sampleNeuron(v.Stage,opts,x+(j-4.5)*78,y-337,33);
       sampleNote(opts,x+(j-4.5)*78,y-423,33);
     }
   }
@@ -224,6 +235,7 @@ function sync(v,dt){
   $('#kind').style.color=HG.areas[v.lead]||'';
   const key=JSON.stringify([quality,index===15?14:index,v.Stage,v.Pages,mix]);
   if(key!==galleryKey){
+    measurement=null;
     for(const obj of [sphere,star,note])obj.setAreaMix(mix);
     const sum=areas.reduce((total,a)=>total+mix[a],0);
     for(const a of areas)controls[a].previousSibling.textContent=cap(a)+' '+(sum?Math.round(100*mix[a]/sum):0)+'%';
@@ -234,6 +246,7 @@ function sync(v,dt){
     if(index===11)transport(v);
     if(index===12||index===13)compare(v,mix);
     if(index===14||index===15)benchmark(v,mix);
+    if(index===16)patchReview(v);
     for(const m of gallery.children)m.update?.(time-dt,camera);
     galleryKey=key;
     [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.lead));
@@ -258,7 +271,9 @@ const presets=[
  ['Solar limb',new V(885,0,0),1450,{}],['Inside sun',O,790,{'Sun inside':1}],
  ['Sphere approach',S,2080,{Near:.82}],['Sphere interior',S,136,{Inside:true,Near:1}],
  ...['Collection','Stages','Colours','Benchmark'].map(name=>[name,new V(3800,0,0),6062,{}]),
- ['Benchmark · Close',new V(4760,20,0),891,{}]
+ ['Benchmark · Close',new V(4760,20,0),891,{}],
+ ['Spike patches & Wisdom rings',new V(3800,0,0),6062,
+   {financial:.25,mental:.2,social:.18,family:.15,physical:.12,interests:.1}]
 ];
 const nav=$('nav'),select=$('#preset');
 presets.forEach(([name],i)=>{
@@ -330,9 +345,9 @@ function view(i,custom={}){
   measurement=null;count=0;stamp=performance.now();index=i;const [,target,distance,state]=presets[i];
   select.value=i;
   nav.hidden=i>=11;swatches.hidden=i<11||i===13||i>=14;
-  $('#bench').hidden=i<14;
+  $('#bench').hidden=i!==14&&i!==15;
   $('#bench').textContent=i===14?'40 Spheres · 400 Neurons · 400 Notes   /   Move closer →':'← Whole mind   /   Same 840 assets';
-  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i<11?0:Math.min(4,i-10))));
+  [...$('#tabs').children].forEach((btn,k)=>btn.classList.toggle('on',k===(i===16?2:i<11?0:Math.min(4,i-10))));
   [...nav.children].forEach((b,j)=>b.classList.toggle('on',i===j));
   const vals={...defaults,...state,...custom};
   for(const [k,el] of Object.entries(controls)){
@@ -344,7 +359,7 @@ function view(i,custom={}){
   orbit.update();
 }
 $('#bench').onclick=()=>view(index===14?15:14,values());
-select.onchange=()=>inspect(+select.value);
+select.onchange=()=>+select.value===16?view(16):inspect(+select.value);
 $('#reset').onclick=()=>view(index);
 $('#settings').onclick=()=>{const panel=$('aside');panel.hidden=!panel.hidden;$('#settings').classList.toggle('on',!panel.hidden);};
 function pause(v){

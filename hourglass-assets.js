@@ -539,13 +539,13 @@ function solid(i){
     if(i===7)return new T.SphereGeometry(1,40,24);
     if(i===1){
       const b=new T.BoxGeometry(1,1,1).toNonIndexed(),r=2/Math.sqrt(3);
-      return b.scale(r,r,r);
+      return addBevels(b.scale(r,r,r));
     }
     // r128 divides edges into detail + 1 intervals.
     const Kind=[T.TetrahedronGeometry,null,T.OctahedronGeometry,T.DodecahedronGeometry][i]||T.IcosahedronGeometry;
     const geo=new Kind(1,i===5?3:i===6?7:0);
     geo.computeVertexNormals();
-    return geo;
+    return i<5?addBevels(geo):geo;
   });
 }
 // Latitude-dependent rotations preserve spherical area. A stable id sets the
@@ -584,9 +584,128 @@ const terrainVS='varying float pixels,worldRadius;uniform float viewport;'+verte
   worldRadius=length(modelMatrix[0].xyz);
   pixels=viewport*worldRadius/max(1.,length(cameraPosition-modelMatrix[3].xyz));
   p=position;`);
-// Musing prototype. Height is evaluated in local units so the relief stays
-// attached to a rotating face. Screen derivatives supply its tangent gradient.
-const rock=`
+// Local-space stone fields return height, albedo, roughness and vein light.
+// Each mineral has its own large-scale structure, also used inside and at
+// reduced detail. The id shifts the sample domain, never the palette.
+const stones=`
+uniform float maturity;
+float ridge(vec3 q){return 1.-abs(2.*n(q)-1.);}
+vec4 malachite(vec3 q,bool fine){
+  // Nested rings follow rounded growth fronts.
+  float core=n(q*1.14);
+  float drift=n(q*2.7+core);
+  float phase=core*39.+drift*6.5;
+  if(fine)phase+=.87*n(q*12.);
+  float bands=sin(phase)+.43*sin(phase*2.26)+.24*sin(phase*4.32);
+  float silk=smoothstep(.84,1.49,bands);
+  return vec4(.006*bands+.014*core,.94+.25*bands,.37,.17*silk);
+}
+vec4 jasper(vec3 q,bool fine){
+  // Angular fragments broken by a lighter mineral cement.
+  vec3 v=q*2.7;
+  v+=.38*vec3(n(v),n(v+7.),n(v-5.));
+  vec3 cell=floor(v),f=fract(v);
+  float a=4.,b=4.,tone=0.;
+  for(int i=0;i<8;i++){
+    vec3 k=mod(floor(float(i)/vec3(1.,2.,4.)),2.);
+    float rnd=n(cell+k);
+    vec3 point=k+.38*(fract(vec3(1.,17.,47.)*rnd)-.5);
+    float d=dot(point-f,point-f);
+    if(d<a){b=a;a=d;tone=rnd;}else b=min(b,d);
+  }
+  float seam=1.-smoothstep(.003,.052,b-a);
+  float chips=fine?ridge(v*5.+tone):.5;
+  return vec4(.021*tone-.009*seam+.006*chips,.57+.65*tone+.22*chips,.58,.25*seam);
+}
+vec4 amethyst(vec3 q,bool fine){
+  // Intersecting cleavage planes with flat glinting facets.
+  q+=.31*vec3(n(q*1.27),n(q.yzx+2.),n(q.zxy-3.));
+  vec3 a=abs(fract(q*1.88)-.5);
+  vec3 b=abs(fract(q.yzx*2.16+vec3(.31,.12,.34))-.5);
+  float u=max(a.z,max(a.x*.866+.5*a.y,a.y));
+  float v=max(b.y,max(b.z*.866+.5*b.x,b.x));
+  float plane=min(u,.12+v);
+  float edge=1.-smoothstep(.0,.016,abs(u-v-.12));
+  float tip=1.-smoothstep(.08,.35,plane);
+  float zoning=fine?.09*cos(54.*plane)+.14*(n(q*7.)-.5):0.;
+  return vec4(-.091*plane,.76+.49*tip+zoning+.08*step(u,v),.29,.16*edge+.08*tip);
+}
+vec4 roseQuartz(vec3 q,bool fine){
+  // Diffuse milky inclusions and fine, branching stress fractures.
+  float cloud=n(q*.88)+.37*n(q*2.3);
+  float mist=n(q*2.8+cloud);
+  float fault=n(q*1.65+mist*.42);
+  float thread=abs(fault-.51);
+  if(fine)thread=min(thread,abs(n(q*5.+fault)-.52)*2.8);
+  float seam=1.-smoothstep(.002,.022,thread);
+  return vec4(.018*cloud+.006*mist-.001*seam,.67+.36*cloud+.16*mist,.36,
+    .23*smoothstep(.66,1.23,cloud)+.19*seam);
+}
+vec4 calcite(vec3 q,bool fine){
+  // Displaced bundles of parallel fibres and oblique cleavage faults.
+  float fault=n(q*1.26);
+  float slope=dot(q,vec3(.74,1.64,-.37))+.17*n(q*3.);
+  float layer=slope+.078*floor(fault*6.)+.018*n(q*14.);
+  float fibre=sin(layer*24.);
+  float sheen=fine?sin(layer*63.+2.*fault):0.;
+  float plane=abs(fract(layer*1.85)-.5);
+  return vec4(.042*plane+.003*fibre,.78+.17*fibre+.11*sheen+.32*fault,.32,
+    .26*(1.-smoothstep(.0,.06,plane)));
+}
+vec4 sandstone(vec3 q,bool fine){
+  // Broad eroded shelves, winding gullies and narrow sediment beds.
+  float low=n(q),fold=n(q*2.37+low);
+  q+=.53*vec3(fold,low,n(q.zxy*1.6));
+  float r=ridge(q*2.1);
+  float h=r*r*(.45+.55*low);
+  h+=.46*ridge(q*5.3)*(h+.19)+.18*ridge(q*12.2);
+  float bed=q.y*4.+q.x*1.2+h;
+  float grit=fine?n(q*39.):.5;
+  return vec4(.045*h+.002*sin(7.*bed),.61+.61*h+.26*grit+.08*sin(14.*bed),.76,0.);
+}
+vec4 stoneAt(vec3 q,bool fine){
+  if(areaID==0)return malachite(q,fine);
+  if(areaID==1)return jasper(q.yzx+2.,fine);
+  if(areaID==2){
+    q.xy=turn(q.xy,.57);
+    q.yz=turn(q.yz,.74);
+    return amethyst(q,fine);
+  }
+  if(areaID==3)return roseQuartz(q.zxy,fine);
+  if(areaID==4)return calcite(q,fine);
+  return sandstone(q,fine);
+}
+`;
+// Face-local distances are smooth across triangulation diagonals. Only
+// structural edges of the original polyhedra should catch bevel light.
+function addBevels(geo){
+  const pos=geo.attributes.position,normal=geo.attributes.normal;
+  const distances=new Float32Array(pos.count*3).fill(1);
+  const pairs=new Map(),point=i=>new V().fromBufferAttribute(pos,i);
+  for(let start=0;start<pos.count;start+=3){
+    for(let j=0;j<3;j++){
+      const a=point(start+(j+1)%3),b=point(start+(j+2)%3);
+      const key=[a.toArray().join(),b.toArray().join()].sort().join('/');
+      const other=pairs.get(key);
+      if(!other){pairs.set(key,{start,j});continue;}
+      const n=new V().fromBufferAttribute(normal,start);
+      if(n.dot(new V().fromBufferAttribute(normal,other.start))>.9999)continue;
+      const dir=b.clone().sub(a).normalize();
+      for(const edge of [other,{start,j}]){
+        for(let k=0;k<3;k++){
+          const i=edge.start+k;
+          distances[i*3+edge.j]=k===edge.j?point(i).sub(a).cross(dir).length():0;
+        }
+      }
+    }
+  }
+  geo.setAttribute('borders',new T.BufferAttribute(distances,3));
+  return geo;
+}
+const rockVS='attribute vec3 borders;varying vec3 edgeDistance;'+
+  terrainVS.replace('p=position;','edgeDistance=borders;p=position;');
+const rock=stones+`
+varying vec3 edgeDistance;
 vec3 relief(vec3 normal,float h){
   vec3 x=dFdx(w),y=dFdy(w);
   vec3 tx=cross(y,normal),ty=cross(normal,x);
@@ -594,82 +713,40 @@ vec3 relief(vec3 normal,float h){
   vec3 gradient=(tx*dFdx(h)+ty*dFdy(h))*sign(det)/max(abs(det),.000001);
   return normalize(normal-gradient);
 }
-// Distance to the second support plane of a unit regular dodecahedron.
-// This bevels pentagon borders only, never the triangles inside a face.
-float seam(){
-  vec3 a=abs(p)*.8506508,b=abs(p.yzx)*.5257311;
-  vec3 f=a+b;
-  float secondPlane=max(min(f.x,f.y),min(f.z,max(f.x,f.y)));
-  vec3 opposite=abs(a-b);
-  return max(0.,.7946545-max(secondPlane,max(opposite.x,max(opposite.y,opposite.z))));
-}
-float ridge(vec3 q){return 1.-abs(2.*n(q)-1.);}
 vec3 geology(vec3 base){
   vec3 norm=normalize(N),l=normalize(keyPos-w),v=normalize(cameraPosition-w);
   float light=dot(norm,l);
-  if(pixels<38.+32.*(1.-budget)||detail<.5)
-    return fadeArea(base*(.55+.47*max(light,0.)+.24*state.x));
+  if(pixels<38.)return fadeArea(base*(.55+.47*max(light,0.)+.24*state.x));
   vec3 q=p*3.2+seed;
-  float low=n(q),fold=n(q*2.37+low);
-  q+=.53*vec3(fold,low,n(q.zxy*1.6));
-  float r=ridge(q*2.1);
-  float m=r*r*(.45+.55*low);
-  float h=m+.46*ridge(q*5.3)*(m+.19)+.18*ridge(q*12.2);
-  float strata=h;
-  float grain=budget>.5?n(q*37.):.5;
-  h+=grain*.09;
-  if(pixels>115.&&budget>.5){
-    // Keep the highest octave out of screen-space normal derivatives.
-    // Sub-pixel grit changes reflectance rather than the surface slope.
-    strata+=.23*ridge(q.zxy*73.)+.15*n(q*141.);
-    if(detail>1.5)h+=.012*n(q*311.);
-  }
-  // Vary reflectance and topography, keeping the area pigment intact.
-  float bedding=dot(p,vec3(1.6,4.2,2.4))+low*.73+fold*.48+h*.34;
-  float band=sin(25.*bedding);
-  float fracture=abs(fold+.12*h-.57);
-  float vein=1.-smoothstep(.001,.012,fracture);
-  float pattern=.0, rough=.62;
-  if(areaID==0){ // malachite: concentric banding
-    pattern=.13*sin(66.*low+13.*h)+.08*sin(143.*low+17.*h);rough=.42;
-  }else if(areaID==1){ // jasper: mottled breccia
-    pattern=.24*smoothstep(.43,.56,fold+h*.09)-.13+.22*vein;
-  }else if(areaID==2){ // amethyst: cleavage planes
-    pattern=.085*floor(5.*fold)-.17+.13*step(.87,r);rough=.34;
-  }else if(areaID==3){ // rose quartz: pale cloudy inclusions
-    pattern=.32*low-.14+.19*vein;rough=.4;
-  }else if(areaID==4){ // calcite: broken striations
-    pattern=.11*band+.18*step(.79,band)+.18*vein;rough=.44;
-  }else{ // sandstone: tilted sediment beds
-    pattern=.051*band+.046*sin(69.*bedding)+.17*fold-.085;
-  }
-  float bevel=1.-smoothstep(0.,.024,seam());
-  float height=.041*h+.0015*pattern-.009*bevel-.0015*vein;
-  vec3 b=relief(norm,height*worldRadius);
+  vec4 stone=stoneAt(q,pixels>98.&&budget>.5);
+  float grain=n(q*39.)-.5;
+  float seam=min(edgeDistance.x,min(edgeDistance.y,edgeDistance.z));
+  float bevel=maturity<5.?1.-smoothstep(0.,.022,seam):0.;
+  float depth=mix(1.08,.37,smoothstep(4.,7.,maturity));
+  vec3 b=relief(norm,(stone.x*depth-.008*bevel)*worldRadius);
   float diffuse=max(dot(b,l),0.);
-  float occlusion=.61+.39*smoothstep(.05,.72,h);
-  float illumination=.23+.20*dot(b,norm)+.73*diffuse+.18*dot(b,normalize(vec3(-.7,.8,.45)));
+  float illumination=.23+.19*dot(b,norm)+.68*diffuse+.19*dot(b,normalize(vec3(-.7,.8,.45)));
   illumination+=.14*max(light,0.);
-  vec3 halfV=normalize(v+l);
-  float nh=max(0.,dot(b,halfV)),nv=max(0.,dot(b,v));
-  float a2=pow(rough,4.);
+  float nh=max(0.,dot(b,normalize(v+l))),nv=abs(dot(b,v));
+  float a2=pow(stone.z,4.);
   float spec=a2/max(.0002,pow(nh*nh*(a2-1.)+1.,2.));
-  float fres=pow(1.-nv,4.);
-  float albedo=clamp(.97+pattern+.59*(strata-.54)+.26*(grain-.5),.54,1.36);
-  vec3 c=base*(albedo*illumination*occlusion+.24*state.x);
-  c+=vec3(1.,.92,.77)*min(.27,.013*spec*diffuse);
-  c+=sqrt(base)*(.082*vein+.085*bevel+.067*fres);
-  return fadeArea(c);
+  float fres=pow(max(0.,1.-nv),4.);
+  float albedo=clamp(stone.y+.21*grain*stone.z,.44,1.4);
+  vec3 c=base*(albedo*illumination+.24*state.x);
+  c+=vec3(1.,.92,.77)*min(.28,.013*spec*diffuse);
+  c+=sqrt(base)*(.085*bevel+.07*fres)+vec3(stone.w)*(.52+.32*diffuse);
+  // At thumbnail scale soften contrast before the fine structure aliases.
+  vec3 broad=base*(.55+.47*max(light,0.)+.24*state.x);
+  return fadeArea(mix(broad,c,smoothstep(38.,88.,pixels)));
 }
 `;
-const walls=`
+const walls=stones+`
 void main(){
-  vec3 q=p*6.+seed;
-  float stone=n(q)+.46*n(q*3.6)+.22*n(q*12.);
-  float contour=1.-smoothstep(.0,.15,abs(fract(stone*3.)-.5));
+  vec3 base=region();
+  vec4 stone=stoneAt(p*3.2+seed,false);
   float d=length(w-cameraPosition)/worldRadius;
   float opacity=.093+.062*smoothstep(.02,.42,d);
-  vec3 c=region()*(.34+.66*stone+.24*contour);
+  vec3 c=base*(.19+.68*stone.y)+vec3(stone.w);
   gl_FragColor=vec4(fadeArea(c),opacity);
 `;
 // Select small programs before render-list construction. The full shader
@@ -688,44 +765,39 @@ HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,tit
   const i=stageIndex(stage),g=group('Sphere:'+stage),geo=solid(i);
   const data=areaStyle(g,mix,dormant,true);
   Object.assign(data,{seed:seedFor(id),viewport:0});
-  const prototype=i===3;
+  data.maturity=i;
   function surface(near){
-    const finish=prototype?'geology(base)':'mineral(base,normalize(N),.04)';
-    return shader('mineral'+prototype+near,terrain+(prototype?rock:'')+`
+    return shader('mineral'+near,terrain+rock+`
       void main(){
         vec3 base=region();
-        gl_FragColor=vec4(${finish},1.-.93*state.y);
-    `,{toneMapped:false,extensions:{derivatives:prototype},polygonOffset:true,
-       polygonOffsetFactor:1,polygonOffsetUnits:1,...(near?blend:{})},terrainVS);
+        gl_FragColor=vec4(geology(base),1.-.93*state.y);
+    `,{toneMapped:false,extensions:{derivatives:true},polygonOffset:true,
+       polygonOffsetFactor:1,polygonOffsetUnits:1,...(near?blend:{})},rockVS);
   }
   const opaque=surface(false),clear=surface(true);
   const inside=shader('walls',terrain+walls,{...blend,side:T.BackSide,toneMapped:false},terrainVS);
   const body=paint(add(g,geo,opaque,radius),data);
-  const distant=prototype?shader('smallWorld',terrain+`
+  const distant=shader('smallWorld',terrain+`
     void main(){
       float k=max(0.,dot(normalize(N),normalize(keyPos-w)));
       gl_FragColor=vec4(fadeArea(region()*(.55+.47*k+.24*state.x)),1.);
-  `,{toneMapped:false,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS):opaque;
-  // Over budget: keep relief and the exact ID-based boundaries but skip
-  // micro-grain, extra octaves, plane distances and the specular lobe.
-  const reduced=prototype?shader('lightRelief',terrain+`
+  `,{toneMapped:false,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS);
+  // Over budget, retain each stone's distinctive field but skip micro-grain,
+  // bevels and specular highlights.
+  const reduced=shader('lightRelief',terrain+stones+`
     void main(){
-      vec3 q=p*5.+seed;
-      float shape=n(q);
-      float stone=1.-abs(n(q*3.+shape)*2.-1.);
-      float ridges=n(q*8.+stone);
+      vec3 base=region();
+      vec4 stone=stoneAt(p*3.2+seed,false);
       vec3 normal=normalize(N);
-      vec3 delta=vec3(dFdx(stone),dFdy(stone),0.);
       vec3 tangent=normalize(dFdx(w)),bitangent=normalize(dFdy(w));
-      vec3 b=normalize(normal-(delta.x*tangent+delta.y*bitangent)*pixels*.018);
+      vec3 b=normalize(normal-(dFdx(stone.x)*tangent+dFdy(stone.x)*bitangent)*pixels*.48);
       float key=max(0.,dot(b,normalize(keyPos-w)));
-      float albedo=.69+.26*stone+.25*ridges;
-      vec3 c=region()*(albedo*(.52+.59*key)+.24*state.x);
+      vec3 c=base*(stone.y*(.52+.59*key)+.24*state.x)+vec3(stone.w*.5);
       gl_FragColor=vec4(fadeArea(c),1.);
-  `,{toneMapped:false,extensions:{derivatives:true},polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS):opaque;
+  `,{toneMapped:false,extensions:{derivatives:true},polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1},terrainVS);
   let exterior=opaque;
-  if(prototype)g.update=(dt,camera)=>{
-    const limited=common.budget.value===0;
+  g.update=(dt,camera)=>{
+    const limited=common.budget.value===0||common.detail.value===0;
     const pixels=projected(g,camera)*radius;
     exterior=pixels<(limited?70:38)?distant:limited?reduced:opaque;
     refresh();
@@ -751,6 +823,42 @@ HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,tit
   g.setTitle(title||stage[0].toUpperCase()+stage.slice(1));refresh();
   return g;
 };
+// Walk adjacent r128 icosahedron faces, then recursively visit the four
+// subtriangles from corner A to B. Consecutive cells share a vertex, so
+// every contiguous weight interval forms one connected patch. This order
+// lives on the shared geometry and doesn't change when the mix changes.
+function patchRanks(faces,depth){
+  const key=v=>v.toArray().map(x=>Math.round(x*10000)).join();
+  const indices=new Map();
+  faces.forEach(({corners},i)=>indices.set(key(corners[0].clone().add(corners[1]).add(corners[2])),i));
+  const rank=[];
+  let cursor=0;
+  function visit(a,b,c,level){
+    if(!level){
+      const center=a.clone().normalize().add(b.clone().normalize()).add(c.clone().normalize());
+      const i=indices.get(key(center));
+      if(i===undefined||rank[i]!==undefined)throw Error('Invalid subdivision');
+      rank[i]=cursor++;
+      return;
+    }
+    const ab=a.clone().lerp(b,.5),bc=b.clone().lerp(c,.5),ca=c.clone().lerp(a,.5);
+    visit(a,ca,ab,level-1);
+    visit(ca,bc,c,level-1);
+    visit(bc,ab,ca,level-1);
+    visit(ab,b,bc,level-1);
+  }
+  const pos=solid(4).attributes.position;
+  const tiles=[0,1,2,3,4,7,16,6,15,5,19,9,18,8,17,12,11,10,14,13]
+    .map(i=>[0,1,2].map(j=>new V().fromBufferAttribute(pos,3*i+j)));
+  let start=tiles[0][0];
+  tiles.forEach((tile,i)=>{
+    const rest=tile.filter(v=>!v.equals(start));
+    const end=rest.find(v=>tiles[i+1]?.some(w=>w.equals(v)))||rest[0];
+    visit(start,end,rest.find(v=>v!==end),depth);
+    start=end;
+  });
+  return rank;
+}
 // Group coplanar triangles into pentagons, sort their corners and raise one tip each.
 function stellate(iStage){
   const faces=new Map(),pos=solid(iStage).attributes.position;
@@ -762,21 +870,26 @@ function stellate(iStage){
     const list=faces.get(key).corners;
     for(const v of tri)if(!list.some(a=>a.distanceTo(v)<.001))list.push(v);
   }
-  // Each spike owns an equal interval of the mix. Distribute consecutive
-  // intervals across the solid rather than clustering one colour on a side.
   const a=[],tip=[],slots=[];
-  const rank=Array.from(faces.keys(),(_,i)=>i);
-  rank.sort((a,b)=>(a*.61803398875)%1-(b*.61803398875)%1);
+  const rank=iStage>=5?patchRanks([...faces.values()],iStage-3):
+    Array.from(faces.keys(),(_,i)=>i).sort((a,b)=>(a*.61803398875)%1-(b*.61803398875)%1);
+  // A subdivided icosahedron's triangles have slightly different inradii.
+  // One common scale keeps adjacent spike bases welded along their edges.
+  let baseRadius=0;
+  for(const face of faces.values()){
+    face.center=face.corners.reduce((v,q)=>v.add(q),new V()).divideScalar(face.corners.length);
+    baseRadius+=face.center.length();
+  }
+  const tipRadius=baseRadius/faces.size+[0,.95,.85,.7,.62,.4,.24][iStage];
   let face=0;
-  for(const {normal,corners} of faces.values()){
+  for(const {normal,corners,center} of faces.values()){
     const slot=rank[face++];
-    const center=corners.reduce((v,q)=>v.add(q),new V()).multiplyScalar(1/corners.length);
     const x=corners[0].clone().sub(center).normalize(),y=new V().crossVectors(normal,x);
     const angle=v=>Math.atan2(v.dot(y),v.dot(x));
     corners.sort((u,v)=>angle(u)-angle(v));
     for(let j=0;j<corners.length;j++){
       for(const q of [corners[j],corners[(j+1)%corners.length]])
-        a.push(...q.clone().divideScalar(center.length()+[0,.95,.85,.7,.62,.4,.24][iStage]).toArray());
+        a.push(...q.clone().divideScalar(tipRadius).toArray());
       a.push(...normal.toArray());tip.push(0,0,1);slots.push(slot,slot,slot);
     }
   }
@@ -785,11 +898,9 @@ function stellate(iStage){
   geo.userData.spikeCount=faces.size;
   geo.setAttribute('slot',new T.Float32BufferAttribute(slots,1));
   geo.setAttribute('tip',new T.Float32BufferAttribute(tip,1));geo.computeVertexNormals();
-  if(iStage===3){
-    const bary=new Float32Array(a.length);
-    for(let i=0;i<bary.length;i+=9)bary[i]=bary[i+4]=bary[i+8]=1;
-    geo.setAttribute('corner',new T.BufferAttribute(bary,3));
-  }
+  const bary=new Float32Array(a.length);
+  for(let i=0;i<bary.length;i+=9)bary[i]=bary[i+4]=bary[i+8]=1;
+  geo.setAttribute('corner',new T.BufferAttribute(bary,3));
   return geo;
 }
 // Facets use a low-cost colour and light calculation for small stars.
@@ -800,6 +911,7 @@ varying float sector;
 uniform float spikeCount;
 vec3 capColor(float h){
   if(areaCount<2.)return first;
+  if(spikeCount>100.)return share((sector+.5)/spikeCount);
   // Triangle width tapers linearly, so squared distance from the apex
   // partitions its area. Even a fraction of one spike can carry a colour.
   float t=clamp((1.-h)/.52,0.,.99999);
@@ -831,7 +943,7 @@ void main(){
   vec3 normal=normalize(N),v=normalize(cameraPosition-w),l=normalize(keyPos-w);
   float sun=max(0.,dot(normal,l)),nv=abs(dot(normal,v));
   float rim=pow(1.-nv,3.);
-  vec3 c=mix(first,capColor(height),smoothstep(.48,.55,height));
+  vec3 c=mix(first,capColor(height),spikeCount>100.?smoothstep(.09,.42,height):smoothstep(.48,.55,height));
   float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
   vec3 col=c*light;
   if(pixels>38.&&detail>.5){
@@ -855,7 +967,7 @@ void main(){
       float grain=fb(q*9.);
       float crack=abs(n(q*3.+.42*grain)-.51);
       float inclusion=1.-smoothstep(.0,.016,crack);
-      float tip=smoothstep(.44,.57,height+.2*(grain-.5)+.06*inclusion);
+      float tip=spikeCount>100.?smoothstep(.09,.42,height):smoothstep(.44,.57,height+.2*(grain-.5)+.06*inclusion);
       vec3 pigment=mix(first,capColor(height),tip);
       float glint=pow(max(0.,dot(r,l)),22.);
       float refraction=.21+.65*max(0.,dot(bounce,l))+.18*grain+.22*abs(dot(back,ray))+.54*innerLight;
@@ -873,9 +985,49 @@ function gem(g,shape,data){
   data.viewport=0;
   const vs=spikeVS+'attribute vec3 corner;attribute float tip;varying vec3 bary;varying float height;'+
     terrainVS.replace('p=position;', 'sector=slot;height=tip;bary=corner;p=position;');
-  return paint(add(g,shape,shader('musingGem',crystal,
+  return paint(add(g,shape,shader('gem',crystal,
     {toneMapped:false,extensions:{derivatives:true}},vs)),data);
 }
+// Use distance from the eye ray to the centre in units of the sphere's
+// radius. This follows the apparent limb even off-axis or when banked.
+const wisdomRing=pigments+accents+`
+uniform mat4 modelMatrix;
+void main(){
+  vec3 center=modelMatrix[3].xyz;
+  vec3 axis=normalize(center-cameraPosition);
+  vec3 ray=normalize(w-cameraPosition);
+  bool ortho=isOrthographic;
+  vec3 cameraZ=vec3(viewMatrix[0].z,viewMatrix[1].z,viewMatrix[2].z);
+  if(ortho)axis=-cameraZ;
+  vec3 offset=ortho?w-center:ray*dot(center-cameraPosition,ray)-(center-cameraPosition);
+  float radius=length(modelMatrix[0].xyz)/1.38;
+  float r=length(ortho?offset-axis*dot(axis,offset):offset)/radius;
+  if(r<.997)discard;
+  vec3 up=vec3(viewMatrix[0].y,viewMatrix[1].y,viewMatrix[2].y);
+  vec3 right=normalize(cross(axis,up));
+  float a=atan(dot(offset,cross(right,axis)),dot(offset,right));
+  float q=fract(.5+a/6.2831853);
+  float band=exp(-pow(abs(r-1.065)*22.,2.));
+  float haze=exp(-max(0.,r-1.)*9.)*(1.-smoothstep(1.23,1.36,r));
+  vec3 hue=share(q);
+  hue=mix(hue,vec3(.35),state.w);
+  gl_FragColor=vec4(hue,(.68*band+.36*haze)*(1.-.48*state.w));
+`;
+const pearl=pigments+`
+void main(){
+  vec3 v=normalize(cameraPosition-w),normal=normalize(N);
+  vec3 l=normalize(keyPos-w);
+  float rim=pow(1.-abs(dot(v,normal)),2.);
+  float diffuse=max(0.,dot(normal,l));
+  vec3 c=first*(.54+.52*diffuse+.3*state.x);
+  if(detail>.5&&budget>.5){
+    vec3 reflection=reflect(-v,normal);
+    vec3 env=textureCube(skyMap,reflection).rgb;
+    float cloud=fb(p*3.7+vec3(0.,.03*clockTime,0.));
+    c+=first*(cloud-.45)*.43+env*env*(.25+rim)+vec3(.5*pow(max(0.,dot(reflection,l)),36.));
+  }
+  gl_FragColor=vec4(fadeArea(c+sqrt(first)*(.14+.4*rim)),1.);
+`;
 HG.createNeuron=function({stage='musing',mix,dormant}={}){
   const i=stageIndex(stage),g=group('Neuron:'+stage),data=areaStyle(g,mix,dormant);
   const orb=i===7,wire=i===0;
@@ -893,33 +1045,35 @@ HG.createNeuron=function({stage='musing',mix,dormant}={}){
     edges.setAttribute('slot',new T.BufferAttribute(slots,1));
     return edges;
   }):geo;
-  const vs=(orb?'sector=0.;':'sector=slot;')+(wire?'height=smoothstep(.55,1.,length(position));':orb?'height=0.;':'height=tip;');
-  const star=i===3?gem(g,shape,data):paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),spikeColors+`
-    varying float height;
-    void main(){
-      vec3 c=mix(first,capColor(height),smoothstep(.44,.57,height));
-      gl_FragColor=vec4(${wire?'fadeArea(c*(1.2+state.x))':'mineral(c,normalize(N),.13+.78*height*height)'},1.);
-  `,{toneMapped:false},spikeVS+'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')),
-  1,wire?T.LineSegments:T.Mesh),data);
-  if(orb)visual(paint(add(g,quad(),shader('wisdomHalo',pigments+accents+`
-    void main(){
-      float r=length(p);
-      gl_FragColor=vec4(fadeArea(share(fract(atan(p.y,p.x)/6.2831853+.5))),.76*exp(-max(0.,r-.55)*8.)*(1.-smoothstep(.84,1.,r)));
-  `,glow,billboard),1.8),data));
+  const vs='sector=slot;height=tip;';
+  let star;
+  if(wire){
+    const wireVS=spikeVS+'varying float height;'+vertex.replace('p=position;',
+      'sector=slot;height=smoothstep(.55,1.,length(position));p=position;');
+    star=paint(add(g,shape,shader('filament',spikeColors+`
+      varying float height;
+      void main(){
+        vec3 c=mix(first,capColor(height),smoothstep(.44,.57,height));
+        gl_FragColor=vec4(fadeArea(c*(1.+.42*height+state.x)),1.);
+    `,{toneMapped:false},wireVS),1,T.LineSegments),data);
+  }else if(orb){
+    star=paint(add(g,shape,shader('pearl',pearl,{toneMapped:false})),data);
+    visual(paint(add(g,shape,shader('wisdomHalo',wisdomRing,{...glow,toneMapped:false}),1.38),data));
+  }else star=gem(g,shape,data);
   const active=pulse(g,data.state,1.14);active.rotation.x+=.92;active.visible=false;
   g.setActive=v=>active.visible=!!v;
   const close=star.material;
-  const small=i===3?shader('smallGem',spikeColors+`
+  const small=wire||orb?close:shader('smallGem',spikeColors+`
     varying float height;
     void main(){
-      vec3 c=mix(first,capColor(height),smoothstep(.48,.55,height));
+      vec3 c=mix(first,capColor(height),spikeCount>100.?smoothstep(.09,.42,height):smoothstep(.48,.55,height));
       float sun=max(0.,dot(normalize(N),normalize(keyPos-w)));
       float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
       gl_FragColor=vec4(fadeArea(c*light),1.);
-  `,{toneMapped:false},spikeVS+'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')):close;
+  `,{toneMapped:false},spikeVS+'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;'));
   g.update=(dt,camera)=>{
     star.rotation.y+=dt*.18;
-    if(i===3)star.material=projected(g,camera)<38?small:close;
+    if(!wire&&!orb)star.material=projected(g,camera)<38?small:close;
   };
   return g;
 };
