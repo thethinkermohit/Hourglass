@@ -98,7 +98,7 @@ const orbit=new T.OrbitControls(camera,renderer.domElement);
 orbit.maxDistance=52000;orbit.minDistance=2;
 let space,sun,core,sphere,star,note,quality,paused=false,time=0,index=0;
 const mobile=matchMedia('(max-width: 680px), (pointer:coarse) and (max-height: 500px)').matches;
-const controls={}, defaults={Stage:'musing',Primary:'interests',Secondary:'none',Pages:3,financial:.3,physical:0,mental:.1,family:0,social:0,interests:.6,Dim:false,Highlight:0,Bank:.22,Thrust:.62,Cursor:false,Exposure:1,'Sun hover':0,'Sun inside':0,'Core hover':0,'Sphere hover':0,Near:0,Inside:false,Dormant:false,'Neuron hover':0,Active:false,'Note hover':0,Callout:true};
+const controls={}, defaults={Stage:'musing',Pages:3,financial:.3,physical:0,mental:.1,family:0,social:0,interests:.6,Dim:false,Highlight:0,Bank:.22,Thrust:.62,Cursor:false,Exposure:1,'Sun hover':0,'Sun inside':0,'Core hover':0,'Sphere hover':0,Near:0,Inside:false,Dormant:false,'Neuron hover':0,Active:false,'Note hover':0,Callout:true};
 let beside;
 const S=new V(3100,70,550), O=new V(), A=S.clone().add(new V(-25,0,0)), B=A.clone().add(new V(43,-5,0));
 const icons=[
@@ -119,7 +119,7 @@ const swatches=$('#areas');
 areas.forEach((a,i)=>{
   const b=document.createElement('button');b.style.setProperty('--color',HG.areas[a]);
   b.title=cap(a);b.textContent=cap(a);
-  b.onclick=()=>{controls.Primary.value=a;controls.Secondary.value='none';};
+  b.onclick=()=>{for(const key of areas)controls[key].value=+(key===a);};
   swatches.append(b);
 });
 function clearGallery(){
@@ -137,11 +137,11 @@ function sampleSphere(stage,mix,x,y,r,id){
   m.rotation.set(.35,-.45,.14);m.label.visible=false;return m;
 }
 function sampleNeuron(stage,v,x,y,r){
-  const m=place(HG.createNeuron({stage,primary:v.Primary,secondary:v.Secondary}),x,y,r);
+  const m=place(HG.createNeuron({stage,mix:v.mix}),x,y,r);
   m.rotation.set(.3,.23,.08);return m;
 }
 function sampleNote(v,x,y,r){
-  const m=place(HG.createNote({primary:v.Primary,secondary:v.Secondary,pages:v.Pages}),x,y,r);
+  const m=place(HG.createNote({mix:v.mix,pages:v.Pages}),x,y,r);
   m.tether.visible=false;return m;
 }
 function path(width,bend=0){
@@ -149,7 +149,7 @@ function path(width,bend=0){
 }
 function transport(v){
   const xs=[2140,4100,6060,8020],y=1320,b=-910;
-  const mix={[v.Primary]:1};
+  const {mix}=v;
   sampleSphere(v.Stage,mix,xs[0],y,730,'clinic');
   sampleNeuron(v.Stage,v,xs[1],y,756);
   sampleNote(v,xs[2],y,635);
@@ -157,25 +157,25 @@ function transport(v){
   craft.rotation.z=-.32;
   ['Sphere','Neuron','Note','Ship'].forEach((s,i)=>tag(s,xs[i],y-920));
   const road=place(HG.createHighway(path(174,40),{radius:2.6}),xs[0],b+80,10);
-  road.setArea(v.Primary,v.Secondary);
+  road.setArea(v.lead,v.next);
   place(HG.createSuggestedHighway(path(174,40)),xs[0],b-350,10);
   const tube=place(HG.createExpressway(path(166,28),{lanes:3}),xs[1],b,10);
   tube.rotation.x=1.2;
   for(const curve of tube.laneCurves){
     const lane=place(HG.createHighway(curve,{radius:1.6}),xs[1],b,10);
-    lane.rotation.x=1.2;lane.setArea(v.Primary,v.Secondary);
+    lane.rotation.x=1.2;lane.setArea(v.lead,v.next);
   }
-  place(HG.createDoorway({width:1080,height:775,label:'Clinic',primary:v.Primary}),xs[2],b);
+  place(HG.createDoorway({width:1080,height:775,label:'Clinic',primary:v.lead}),xs[2],b);
   place(HG.createGateway({radius:535,toSun:true}),xs[3],b);
   place(HG.createGatewayBeam(path(1500)),xs[3],b-695);
   ['Kept · Suggested','Expressway · 3 lanes','Doorway','Gateway · Beam'].forEach((s,i)=>tag(s,xs[i],b-899));
-  tag(cap(v.Primary),0,-1220,HG.areas[v.Primary]);
+  tag(v.lead?cap(v.lead):'No areas',0,-1220,HG.areas[v.lead]);
 }
 function compare(v,mix){
   const stages=index===12,list=stages?HG.stages:areas;
   list.forEach((name,i)=>{
     const x=1660+i*6960/(list.length-1),stage=stages?name:v.Stage;
-    const area=stages?v.Primary:name,opts={...v,Primary:area};
+    const area=stages?v.lead:name,opts={...v,mix:stages?mix:{[area]:1}};
     const r=stages?356:490;
     tag(cap(name),x,2110,stages?'#d0daea':HG.areas[name]);
     sampleSphere(stage,stages?mix:{[area]:1},x,1350,r,'clinic');
@@ -195,14 +195,17 @@ function benchmark(v,mix){
     const x=1790+(i%8)*990,y=2140-Math.floor(i/8)*1060;
     sampleSphere('musing',i===19?mix:{[areas[i%6]]:1},x,y,312,i);
     for(let j=0;j<10;j++){
-      const opts={...v,Primary:areas[(i+j)%6]};
+      const opts={...v,mix:{[areas[(i+j)%6]]:1}};
       sampleNeuron('musing',opts,x+(j-4.5)*78,y-337,33);
       sampleNote(opts,x+(j-4.5)*78,y-423,33);
     }
   }
 }
 function sync(v,dt){
-  const mix=Object.fromEntries(areas.map(a=>[a,v[a]]));
+  const mix=v.mix=Object.fromEntries(areas.map(a=>[a,v[a]]));
+  const ranked=areas.filter(a=>mix[a]>0).sort((a,b)=>mix[b]-mix[a]);
+  v.lead=ranked[0];
+  v.next=ranked[1];
   if(stageKey!==v.Stage){
     const old=sphere,prev=star;
     sphere=HG.createSphere({stage:v.Stage,radius:940,id:'clinic',title:'Clinic'});
@@ -213,15 +216,17 @@ function sync(v,dt){
     star.update(time-dt);stageKey=v.Stage;
   }
   sphere.visible=star.visible=note.visible=beside.visible=index<11;
-  beside.setArea(v.Primary,v.Secondary);beside.setHighlight(v.Highlight);beside.setDim(v.Dim);beside.update(dt);
+  beside.setArea(v.lead,v.next);beside.setHighlight(v.Highlight);beside.setDim(v.Dim);beside.update(dt);
   sun.scale.setScalar(index>=11?735:900);
-  sphere.setAreaMix(mix);
-  for(const obj of [star,note]){obj.setArea(v.Primary,v.Secondary);obj.setDormant(v.Dormant);}
+  for(const obj of [star,note])obj.setDormant(v.Dormant);
   note.setPages(v.Pages);
   $('#detail').textContent=cap(v.Stage)+' · 1 neuron';
-  $('#kind').style.color=HG.areas[areas.reduce((a,b)=>mix[a]>=mix[b]?a:b)];
-  const key=JSON.stringify([quality,index===15?14:index,v.Stage,v.Primary,v.Secondary,v.Pages,mix]);
+  $('#kind').style.color=HG.areas[v.lead]||'';
+  const key=JSON.stringify([quality,index===15?14:index,v.Stage,v.Pages,mix]);
   if(key!==galleryKey){
+    for(const obj of [sphere,star,note])obj.setAreaMix(mix);
+    const sum=areas.reduce((total,a)=>total+mix[a],0);
+    for(const a of areas)controls[a].previousSibling.textContent=cap(a)+' '+(sum?Math.round(100*mix[a]/sum):0)+'%';
     $('#bars').replaceChildren(...areas.filter(a=>mix[a]>0).map(a=>{
       const el=document.createElement('i');el.style.flex=mix[a];el.style.background=HG.areas[a];return el;
     }));
@@ -231,7 +236,7 @@ function sync(v,dt){
     if(index===14||index===15)benchmark(v,mix);
     for(const m of gallery.children)m.update?.(time-dt,camera);
     galleryKey=key;
-    [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.Primary));
+    [...swatches.children].forEach((b,i)=>b.classList.toggle('chosen',areas[i]===v.lead));
   }
   for(const m of gallery.children){
     m.setDormant?.(v.Dormant||m.userData.sleep||false);
@@ -261,11 +266,16 @@ presets.forEach(([name],i)=>{
   if(i>=icons.length)return;
   const b=document.createElement('button');
   b.innerHTML='<svg viewBox="0 0 24 24">'+icons[i]+'</svg>'+name;
-  b.onclick=()=>view(i);nav.append(b);
+  b.onclick=()=>inspect(i);nav.append(b);
 });
+function inspect(i){
+  const options={Stage:controls.Stage.value,Pages:+controls.Pages.value};
+  for(const a of areas)options[a]=+controls[a].value;
+  view(i,options);
+}
 [0,11,12,13,14].forEach(i=>{
   const btn=document.createElement('button');btn.textContent=presets[i][0];
-  btn.onclick=()=>{const {Stage,Primary,Secondary,Pages}=values();view(i,{Stage,Primary,Secondary,Pages});};$('#tabs').append(btn);
+  btn.onclick=()=>inspect(i);$('#tabs').append(btn);
 });
 function build(){
   if(ship)ship.dispose();
@@ -305,10 +315,15 @@ for(const [name,val] of Object.entries(defaults)){
   if(name==='Bank')el.min=-1;
   if(typeof val==='string'){
     const menu=document.createElement('select');
-    for(const key of name==='Stage'?HG.stages:name==='Secondary'?['none',...areas]:areas)menu.add(new Option(cap(key),key));
+    for(const key of HG.stages)menu.add(new Option(cap(key),key));
     l.append(name,menu);$('section').append(l);controls[name]=menu;continue;
   }
-  l.append(areas.includes(name)?cap(name)+' weight':name,el);$('section').append(l);controls[name]=el;
+  if(areas.includes(name)){
+    const label=document.createElement('span');label.textContent=cap(name);
+    el.style.accentColor=HG.areas[name];el.setAttribute('aria-label',cap(name)+' weight');
+    l.append(label,el);
+  }else l.append(name,el);
+  $('section').append(l);controls[name]=el;
 }
 function values(){return Object.fromEntries(Object.entries(controls).map(([k,e])=>[k,e.type==='checkbox'?e.checked:e.tagName==='SELECT'?e.value:+e.value]));}
 function view(i,custom={}){
@@ -329,7 +344,7 @@ function view(i,custom={}){
   orbit.update();
 }
 $('#bench').onclick=()=>view(index===14?15:14,values());
-select.onchange=()=>view(+select.value);
+select.onchange=()=>inspect(+select.value);
 $('#reset').onclick=()=>view(index);
 $('#settings').onclick=()=>{const panel=$('aside');panel.hidden=!panel.hidden;$('#settings').classList.toggle('on',!panel.hidden);};
 function pause(v){

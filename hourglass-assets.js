@@ -5,7 +5,9 @@
 //
 // Sphere: pass a stable id (string/number) in the factory options. Use
 // setAreaMix({interests:6, financial:3, mental:1}) with weights or counts.
-// Neuron / Note: setArea(primary, secondary?) uses the keys in HG.areas.
+// Neuron / Note: pass {mix:{financial:.5,mental:.3,social:.2}} or call
+// setAreaMix(weights). The largest share colours the body. Equal weights
+// use HG.areas order. Empty mixes revert to sand (steel for a Sphere).
 // Note: scale the root by 5.5. setAnchor takes a Note-local road point.
 // setPages shows up to six sheets. The host owns the actual page count.
 // Expressway: createHighway for each entry in .laneCurves separately.
@@ -451,16 +453,53 @@ const areas=Object.keys(HG.areas);
 const linear=c=>new T.Color(c).convertSRGBToLinear();
 const colors=areas.map(a=>linear(HG.areas[a])),steel=linear(blue),sand=linear(gold);
 const tint=(a,fallback)=>colors[areas.indexOf(String(a).toLowerCase())]||fallback;
-function style(g,primary,secondary,dormant=false){
+function style(g,dormant=false){
   const data={state:new T.Vector4(),first:sand,second:sand};
   g.setHover=v=>data.state.x=sat(v);
   g.setDormant=v=>data.state.w=sat(v);
-  g.setArea=(a,b)=>{
-    data.first=tint(a,sand);data.second=tint(b,data.first);
-  };
-  g.setArea(primary,secondary);g.setDormant(dormant);
+  g.setDormant(dormant);
   return data;
 }
+// Keep the Sphere's geographic order fixed. For accents, sort the palette
+// by share so backing cards can display the runners-up before repeating.
+function areaStyle(g,mix,dormant,world=false){
+  const data=style(g,dormant);
+  const weights=new Float64Array(6),order=[0,1,2,3,4,5];
+  Object.assign(data,{palette:colors.slice(),cuts:new Float32Array(6),dominant:0,areaCount:0});
+  g.setAreaMix=(input={})=>{
+    let largest=0;
+    for(let i=0;i<6;i++){
+      const w=Number(input?.[areas[i]]);
+      weights[i]=Number.isFinite(w)&&w>0?w:0;
+      if(weights[i]>weights[largest])largest=i;
+    }
+    if(!world)order.sort((a,b)=>weights[b]-weights[a]||a-b);
+    const peak=weights[largest];
+    data.dominant=largest;
+    data.first=peak?colors[largest]:world?steel:sand;
+    data.areaCount=0;
+    let sum=0;
+    for(let j=0;j<6;j++){
+      const k=order[j];
+      data.palette[j]=colors[k];
+      if(weights[k]){sum+=weights[k]/peak;data.areaCount++;}
+      data.cuts[j]=sum;
+    }
+    if(sum)for(let j=0;j<6;j++)data.cuts[j]/=sum;
+    data.second=data.areaCount>1?data.palette[1]:data.first;
+  };
+  g.setAreaMix(mix);
+  return data;
+}
+const accents=`
+uniform vec3 palette[6];
+uniform float cuts[6],areaCount;
+vec3 share(float q){
+  vec3 c=first;
+  for(int i=5;i>=0;i--)if(q<cuts[i])c=palette[i];
+  return c;
+}
+`;
 const pigments=`
 uniform vec3 first,second;
 vec3 fadeArea(vec3 c){
@@ -647,19 +686,8 @@ function projected(g,camera){
 }
 HG.createSphere=function({stage='musing',radius=1,id=stage,dormant=false,mix,title}={}){
   const i=stageIndex(stage),g=group('Sphere:'+stage),geo=solid(i);
-  const data=style(g,null,null,dormant);
-  Object.assign(data,{seed:seedFor(id),cuts:new Float32Array(6),palette:colors,viewport:0,dominant:0});
-  g.setAreaMix=(weights={})=>{
-    let sum=0,best=0;
-    data.first=steel;
-    areas.forEach((key,j)=>{
-      const weight=Math.max(0,Number(weights[key])||0);
-      if(weight>best){best=weight;data.dominant=j;data.first=colors[j];}
-      data.cuts[j]=sum+=weight;
-    });
-    if(sum)for(let j=0;j<6;j++)data.cuts[j]/=sum;
-  };
-  g.setAreaMix(mix);
+  const data=areaStyle(g,mix,dormant,true);
+  Object.assign(data,{seed:seedFor(id),viewport:0});
   const prototype=i===3;
   function surface(near){
     const finish=prototype?'geology(base)':'mineral(base,normalize(N),.04)';
@@ -734,8 +762,14 @@ function stellate(iStage){
     const list=faces.get(key).corners;
     for(const v of tri)if(!list.some(a=>a.distanceTo(v)<.001))list.push(v);
   }
-  const a=[],tip=[];
+  // Each spike owns an equal interval of the mix. Distribute consecutive
+  // intervals across the solid rather than clustering one colour on a side.
+  const a=[],tip=[],slots=[];
+  const rank=Array.from(faces.keys(),(_,i)=>i);
+  rank.sort((a,b)=>(a*.61803398875)%1-(b*.61803398875)%1);
+  let face=0;
   for(const {normal,corners} of faces.values()){
+    const slot=rank[face++];
     const center=corners.reduce((v,q)=>v.add(q),new V()).multiplyScalar(1/corners.length);
     const x=corners[0].clone().sub(center).normalize(),y=new V().crossVectors(normal,x);
     const angle=v=>Math.atan2(v.dot(y),v.dot(x));
@@ -743,11 +777,13 @@ function stellate(iStage){
     for(let j=0;j<corners.length;j++){
       for(const q of [corners[j],corners[(j+1)%corners.length]])
         a.push(...q.clone().divideScalar(center.length()+[0,.95,.85,.7,.62,.4,.24][iStage]).toArray());
-      a.push(...normal.toArray());tip.push(0,0,1);
+      a.push(...normal.toArray());tip.push(0,0,1);slots.push(slot,slot,slot);
     }
   }
   const geo=new T.BufferGeometry();
   geo.setAttribute('position',new T.Float32BufferAttribute(a,3));
+  geo.userData.spikeCount=faces.size;
+  geo.setAttribute('slot',new T.Float32BufferAttribute(slots,1));
   geo.setAttribute('tip',new T.Float32BufferAttribute(tip,1));geo.computeVertexNormals();
   if(iStage===3){
     const bary=new Float32Array(a.length);
@@ -758,7 +794,20 @@ function stellate(iStage){
 }
 // Facets use a low-cost colour and light calculation for small stars.
 // Only the inspection tier samples the sky or evaluates internal fractures.
-const crystal=pigments+`
+const spikeVS='attribute float slot;varying float sector;';
+const spikeColors=pigments+accents+`
+varying float sector;
+uniform float spikeCount;
+vec3 capColor(float h){
+  if(areaCount<2.)return first;
+  // Triangle width tapers linearly, so squared distance from the apex
+  // partitions its area. Even a fraction of one spike can carry a colour.
+  float t=clamp((1.-h)/.52,0.,.99999);
+  float fraction=spikeCount<0.?t:t*t;
+  return share((sector+fraction)/abs(spikeCount));
+}
+`;
+const crystal=spikeColors+`
 varying float height,pixels;
 varying vec3 bary;
 uniform mat4 modelMatrix;
@@ -782,7 +831,7 @@ void main(){
   vec3 normal=normalize(N),v=normalize(cameraPosition-w),l=normalize(keyPos-w);
   float sun=max(0.,dot(normal,l)),nv=abs(dot(normal,v));
   float rim=pow(1.-nv,3.);
-  vec3 c=mix(first,second,smoothstep(.48,.55,height));
+  vec3 c=mix(first,capColor(height),smoothstep(.48,.55,height));
   float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
   vec3 col=c*light;
   if(pixels>38.&&detail>.5){
@@ -807,7 +856,7 @@ void main(){
       float crack=abs(n(q*3.+.42*grain)-.51);
       float inclusion=1.-smoothstep(.0,.016,crack);
       float tip=smoothstep(.44,.57,height+.2*(grain-.5)+.06*inclusion);
-      vec3 pigment=mix(first,second,tip);
+      vec3 pigment=mix(first,capColor(height),tip);
       float glint=pow(max(0.,dot(r,l)),22.);
       float refraction=.21+.65*max(0.,dot(bounce,l))+.18*grain+.22*abs(dot(back,ray))+.54*innerLight;
       float cavity=.56+.44*smoothstep(.0,.29,height);
@@ -822,40 +871,52 @@ void main(){
 `;
 function gem(g,shape,data){
   data.viewport=0;
-  const vs='attribute vec3 corner;attribute float tip;varying vec3 bary;varying float height;'+
-    terrainVS.replace('p=position;', 'height=tip;bary=corner;p=position;');
+  const vs=spikeVS+'attribute vec3 corner;attribute float tip;varying vec3 bary;varying float height;'+
+    terrainVS.replace('p=position;', 'sector=slot;height=tip;bary=corner;p=position;');
   return paint(add(g,shape,shader('musingGem',crystal,
     {toneMapped:false,extensions:{derivatives:true}},vs)),data);
 }
-HG.createNeuron=function({stage='musing',primary,secondary,dormant}={}){
-  const i=stageIndex(stage),g=group('Neuron:'+stage),data=style(g,primary,secondary,dormant);
+HG.createNeuron=function({stage='musing',mix,dormant}={}){
+  const i=stageIndex(stage),g=group('Neuron:'+stage),data=areaStyle(g,mix,dormant);
   const orb=i===7,wire=i===0;
   const geo=orb?solid(7):shared('spikes'+(i||1),()=>stellate(i||1));
-  const shape=wire?shared('wireStar',()=>new T.EdgesGeometry(geo)):geo;
-  const vs=wire?'height=smoothstep(.55,1.,length(position));':orb?'height=0.;':'height=tip;';
-  const star=i===3?gem(g,shape,data):paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),pigments+`
+  data.spikeCount=wire?-6:geo.userData.spikeCount||1;
+  const shape=wire?shared('wireStar',()=>{
+    const edges=new T.EdgesGeometry(geo),pos=edges.attributes.position;
+    const slots=new Float32Array(pos.count);
+    for(let j=0;j<pos.count;j+=2){
+      const a=new V().fromBufferAttribute(pos,j),b=new V().fromBufferAttribute(pos,j+1);
+      const tip=a.lengthSq()>b.lengthSq()?a:b;
+      const axis=tip.x||tip.y||tip.z;
+      slots[j]=slots[j+1]=(tip.x?0:tip.y?2:4)+(axis<0?1:0);
+    }
+    edges.setAttribute('slot',new T.BufferAttribute(slots,1));
+    return edges;
+  }):geo;
+  const vs=(orb?'sector=0.;':'sector=slot;')+(wire?'height=smoothstep(.55,1.,length(position));':orb?'height=0.;':'height=tip;');
+  const star=i===3?gem(g,shape,data):paint(add(g,shape,shader('neuron'+(wire?'wire':orb?'orb':'star'),spikeColors+`
     varying float height;
     void main(){
-      vec3 c=mix(first,second,smoothstep(.44,.57,height));
+      vec3 c=mix(first,capColor(height),smoothstep(.44,.57,height));
       gl_FragColor=vec4(${wire?'fadeArea(c*(1.2+state.x))':'mineral(c,normalize(N),.13+.78*height*height)'},1.);
-  `,{toneMapped:false},'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')),
+  `,{toneMapped:false},spikeVS+'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')),
   1,wire?T.LineSegments:T.Mesh),data);
-  if(orb)visual(paint(add(g,quad(),shader('wisdomHalo',pigments+`
+  if(orb)visual(paint(add(g,quad(),shader('wisdomHalo',pigments+accents+`
     void main(){
       float r=length(p);
-      gl_FragColor=vec4(fadeArea(second),.76*exp(-max(0.,r-.55)*8.)*(1.-smoothstep(.84,1.,r)));
+      gl_FragColor=vec4(fadeArea(share(fract(atan(p.y,p.x)/6.2831853+.5))),.76*exp(-max(0.,r-.55)*8.)*(1.-smoothstep(.84,1.,r)));
   `,glow,billboard),1.8),data));
   const active=pulse(g,data.state,1.14);active.rotation.x+=.92;active.visible=false;
   g.setActive=v=>active.visible=!!v;
   const close=star.material;
-  const small=i===3?shader('smallGem',pigments+`
+  const small=i===3?shader('smallGem',spikeColors+`
     varying float height;
     void main(){
-      vec3 c=mix(first,second,smoothstep(.48,.55,height));
+      vec3 c=mix(first,capColor(height),smoothstep(.48,.55,height));
       float sun=max(0.,dot(normalize(N),normalize(keyPos-w)));
       float light=.4+.62*sun+.24*height+.26*height*height+.26*state.x;
       gl_FragColor=vec4(fadeArea(c*light),1.);
-  `,{toneMapped:false},'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')):close;
+  `,{toneMapped:false},spikeVS+'varying float height;attribute float tip;'+vertex.replace('p=position;',vs+'p=position;')):close;
   g.update=(dt,camera)=>{
     star.rotation.y+=dt*.18;
     if(i===3)star.material=projected(g,camera)<38?small:close;
@@ -890,7 +951,7 @@ function stationery(count){
       path.lineTo(.64,.6);path.quadraticCurveTo(.64,.74,.5,.74);
       path.lineTo(-.5,.74);path.quadraticCurveTo(-.64,.74,-.64,.6);
       path.lineTo(-.64,-.6);path.quadraticCurveTo(-.64,-.74,-.5,-.74);
-      piece(new T.ExtrudeGeometry(path,{depth:.055,curveSegments:2,bevelEnabled:false}),j?1:0,.052*j,-.061*j,-.1*j,-.047*j);
+      piece(new T.ExtrudeGeometry(path,{depth:.055,curveSegments:2,bevelEnabled:false}),j?j+3:0,.052*j,-.061*j,-.1*j,-.047*j);
     }
     for(let j=0;j<4;j++){
       const width=[.5,.92,.85,.64][j];
@@ -900,16 +961,25 @@ function stationery(count){
   }));
 }
 function stack(n){return stationery(Math.min(6,Math.max(1,Math.floor(n)||1)));}
-HG.createNote=function({primary,secondary,pages=1,dormant}={}){
-  const g=group('Note'),data=style(g,primary,secondary,dormant);
-  const card=paint(add(g,stack(pages),shader('paper',pigments+`
+HG.createNote=function({mix,pages=1,dormant}={}){
+  const g=group('Note'),data=areaStyle(g,mix,dormant);
+  const card=paint(add(g,stack(pages),shader('paper',pigments+accents+`
     varying float finish;
     void main(){
-      vec3 c=finish<.5?first:finish<1.5?second*.64:finish<2.5?first*.058:second+.28;
+      vec3 c=finish<.5?first:finish<2.5?first*.058:second+.28;
+      if(finish>3.5){
+        c=first*.64;
+        for(int i=1;i<6;i++)if(abs(finish-3.-float(i))<.5&&float(i)<areaCount)c=palette[i]*.64;
+      }
+      // The front strip records precise weights independently of page count.
+      if(areaCount>1.&&finish<.5&&p.y<-.49&&p.y>-.61&&abs(p.x)<.53){
+        c=share(p.x/1.06+.5)*1.38;
+        if(abs(p.y+.55)>.049)c=first*.12;
+      }
       vec3 normal=normalize(N);
       float light=.65+.33*max(0.,dot(normal,normalize(keyPos-w)))+.14*normal.y;
       light+=.14*p.y-.08*p.x;
-      if(finish>2.5)light+=pow(abs(normal.z),8.);
+      if(finish>2.5&&finish<3.5)light+=pow(abs(normal.z),8.);
       gl_FragColor=vec4(fadeArea(c*(light+.38*state.x)),1.);
   `,{toneMapped:false},partVS)),data);
   // At thumbnail size, preserve the silhouette, text and secondary colour
@@ -919,7 +989,7 @@ HG.createNote=function({primary,secondary,pages=1,dormant}={}){
     piece(new T.PlaneGeometry(.98,.12),2,-.04,.21,.02);
     piece(new T.PlaneGeometry(.73,.1),2,-.16,-.11,.02);
     piece(new T.PlaneGeometry(.24,.35),3,-.33,.71,.03);
-    if(n>1)piece(new T.PlaneGeometry(1.3,1.5),1,.14,-.13,-.07);
+    if(n>1)piece(new T.PlaneGeometry(1.3,1.5),4,.14,-.13,-.07);
   }));}
   let full=card.geometry,tiny=thumbnail(pages);
   g.setPages=n=>{
@@ -975,7 +1045,9 @@ function route(g,key,curve,build){
 }
 function roadState(g,dim){
   const data=style(g);
-  data.first=data.second=sand;
+  g.setArea=(a,b)=>{
+    data.first=tint(a,sand);data.second=tint(b,data.first);
+  };
   g.setDim=g.setDormant=v=>data.state.w=sat(v);
   g.setDim(dim||0);
   g.setHighlight=g.setHover;

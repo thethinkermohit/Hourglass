@@ -33,3 +33,21 @@ Use the existing scene, camera, scale and picking conventions. Keep passing a st
 When frames exceed 19 ms for eight consecutive updates, Step A reduces detail while retaining the selected resolution. Small Neurons skip internal refraction. At thumbnail sizes Notes share a simplified card mesh. The terrain uses procedural relief shading, so the outer silhouette and raycast surface retain their original geometry.
 
 All eight `setInside(true)` states draw the back faces with area colour, relief variation and separate edges. A test with edges hidden measured the wall alone from the centre and 95% of the way to the wall along the view axis. Alpha remained nonzero in every case, including after calling `setNear(1)`.
+
+## Weighted Neurons and Notes
+
+[50/30/20 Neuron](mixed-neuron.jpg) · [50/30/20 Note](mixed-note.jpg) · [Six-area mixes across all stages](six-area-stages.jpg)
+
+Use the same six keys and nonnegative weights for Spheres, Neurons and Notes. This replaces the Neuron and Note primary/secondary API. Highway endpoint accents still use their existing setter.
+
+```js
+const mix = { financial: .5, mental: .3, social: .2 };
+const neuron = HG.createNeuron({ stage: 'musing', mix });
+const note = HG.createNote({ pages: 3, mix });
+neuron.setAreaMix({ financial: 5, mental: 3, social: 2 });
+note.setAreaMix({ interests: 1 });
+```
+
+The body and front card take the largest share. Equal shares follow the order of `HG.areas`. Positive weights are normalized automatically. An empty mix restores the default material. Spike tips and the Wisdom halo show proportions. A strip on the front card shows the full mix independently of the number of backing cards. Single-area Notes omit the strip.
+
+Use the six weight sliders in View controls. The percentages show normalized shares. The Colours tab keeps one pure sample per area for comparison.
