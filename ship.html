@@ -38,10 +38,12 @@ const samples=['cursor','cursor','medium','close'].map(l=>{
 });
 visor.setReticle(true);visor.setLocation(['Hobbies','Cooking','Dhoop']);
 const poses={Chase:null,Rear:[0,-2.35,.31],Quarter:[2.04,-2.27,1.37],Front:[1.52,2.22,1.06],
-  Side:[2.72,0,.32],Top:[0,0,2.86],Pass:null,Visor:null,Levels:null};
-let mode,previous=performance.now();
+  Side:[2.72,0,.32],Top:[0,0,2.86],Pass:null,Visor:null,Levels:null,Flight:null};
+let mode,elapsed=0,previous=performance.now();
 function view(name){
-  mode=name;
+  mode=name;elapsed=0;
+  $('footer').hidden=name==='Flight';
+  ship.setTurn(0);ship.setBrake(0);ship.setBoost(0);
   for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-pressed',b.textContent===name);
   $('#pass').value=name==='Pass'?51:name==='Visor'?100:0;
   $('#labels').hidden=name!=='Levels';
@@ -60,10 +62,33 @@ function resize(){
   aim.setPosition(innerWidth/2,innerHeight*.46);
 }
 addEventListener('resize',resize);resize();view(location.hash.slice(1) in poses?location.hash.slice(1):'Chase');
+// Repeatable host inputs for the review reel. Camera motion is confined
+// to this inspection mode and never changes the production chase framing.
+function flight(t){
+  const rise=(a,b)=>T.MathUtils.smoothstep(t,a,b);
+  const pulse=(a,b,c,d)=>rise(a,b)-rise(c,d);
+  const throttle=.73*pulse(1.1,1.85,5.25,5.85)+.91*pulse(7.4,8.25,10.27,11.2);
+  const turn=pulse(2.35,2.95,3.25,4)-.83*pulse(4,4.48,4.9,5.52);
+  const brake=pulse(5.41,5.68,6.38,6.86);
+  const boost=pulse(8.29,8.56,9.86,10.5);
+  ship.setThrust(throttle);ship.setBank(.48*turn);
+  ship.setTurn(turn);ship.setBrake(brake);ship.setBoost(boost);
+  const orbit=2.26*pulse(.35,6.28,6.32,11.94);
+  const distance=2.78+.65*rise(0,3)+.85*pulse(7,8.4,10,12)-.65*rise(10,12);
+  const altitude=.38+.77*rise(0,4)+.46*Math.sin(t*Math.PI/3)-.77*rise(9.4,12);
+  ship.rotation.z=-1.14;
+  cam.position.set(Math.sin(orbit)*distance,-Math.cos(orbit)*distance,altitude)
+    .applyQuaternion(ship.quaternion);
+  cam.up.set(0,0,1);cam.lookAt(0,0,0);cam.fov=60;cam.updateProjectionMatrix();
+  sun.position.set(-5200,10500,2550).applyQuaternion(ship.quaternion);
+  return t<1.1?'Idle':t<2.35?'Ignition':t<5.41?'Bank':t<6.86?'Brake':
+    t<7.4?'Settle':t<8.29?'Thrust':t<10.5?'Boost':'Coast';
+}
 function frame(now){
   const dt=Math.min(.05,(now-previous)/1000);previous=now;
   const levels=mode==='Levels',pose=poses[mode],camera=levels?ortho:cam,t=+$('#pass').value/100;
-  const following=!levels&&!pose;
+  const sequence=mode==='Flight',following=!levels&&!pose&&!sequence;
+  elapsed=(elapsed+dt)%12;
   sun.position.set(-5200,10500,2550);sun.visible=!levels;
   ship.rotation.z=following?-1.14:0;
   if(following)sun.position.applyQuaternion(ship.quaternion);
@@ -75,6 +100,7 @@ function frame(now){
     cam.position.set(...pose);cam.up.set(0,0,1);if(mode==='Top')cam.up.set(0,1,0);
     cam.lookAt(0,0,0);cam.fov=60;cam.updateProjectionMatrix();
   }
+  const state=sequence?flight(elapsed):mode;
   chase.update(dt);
   camera.updateMatrixWorld();
   samples.forEach((s,i)=>{
@@ -87,7 +113,7 @@ function frame(now){
   aim.show(following&&t<.1);
   visor.setPower(t===1?1:0);visor.setGlance(+$('#glance').value*Math.PI/180);visor.setHold(+$('#hold').value/100);
   visor.update(dt);space.update(dt,camera);sun.update(dt,camera);ship.update(dt,camera,innerHeight);
-  $('#readout').textContent=levels?'LOD COMPARISON':ship.currentLOD.toUpperCase()+'  /  '+mode.toUpperCase();
+  $('#readout').textContent=levels?'LOD COMPARISON':ship.currentLOD.toUpperCase()+'  /  '+state.toUpperCase();
   renderer.render(scene,camera);
   requestAnimationFrame(frame);
 }

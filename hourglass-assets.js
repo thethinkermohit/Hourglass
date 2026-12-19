@@ -1111,7 +1111,8 @@ function assembly(build,uv=null){
       const j=geo.index?geo.index.getX(i):i;
       for(const [dst,src] of [[xyz,a.position],[norm,a.normal]])dst.push(src.getX(j),src.getY(j),src.getZ(j));
       if(uv)uv.push(a.uv.getX(j),a.uv.getY(j));
-      part.push(id);
+      // Reserve the fractional part of the finish for bevel wear.
+      part.push(a.edgeWear?id+.25*a.edgeWear.getX(j):id);
     }
     geo.dispose();
   });
@@ -1700,6 +1701,56 @@ function spacecraft(level){
     const bone=0,steel=1,iron=2,brass=3,glass=4,trim=5,lamp=6,hot=7;
     function shell(id,x,stations){
       const vertices=[],indices=[];
+      // Fillet the corners of each armour section with a quadratic arc.
+      // Extra stations at the ends roll the shoulders into the end plates.
+      if(mid&&id===bone){
+        const steps=close?4:2,cols=8*(steps+1),wear=[];
+        const rows=[];
+        const blend=(a,b,t)=>a.map((v,i)=>v+((b[i]||0)-v)*t);
+        for(let i=0;i<stations.length;i++){
+          const a=[...stations[i],0,0].slice(0,5);
+          if(i===0||i===stations.length-1){
+            const b=stations[i?i-1:1],r=Math.min(.021,a[2]*.22,Math.abs(a[0]-b[0])*.15);
+            const end=[];
+            for(let k=0;k<=steps;k++){
+              const t=k*Math.PI/(2*steps);
+              const v=blend(a,b,(1-Math.cos(t))*r/Math.abs(a[0]-b[0]));
+              v[1]-=r*(1-Math.sin(t));v[2]-=r*(1-Math.sin(t));
+              end.push([v,Math.sin(2*t)]);
+            }
+            rows.push(...(i?end.reverse():end));
+          }else{
+            const prev=stations[i-1],next=stations[i+1];
+            rows.push([blend(a,prev,.14),0],[a,0],[blend(a,next,.14),0]);
+          }
+        }
+        for(const [[y,w,h,z,dx],lip] of rows){
+          const section=[[-.63,1],[.63,1],[1,.48],[1,-.52],[.58,-1],[-.58,-1],[-1,-.52],[-1,.48]]
+            .map(([u,v])=>new V(u*w,0,v*h));
+          for(let j=0;j<8;j++){
+            const corner=section[j];
+            const side=k=>corner.clone().lerp(section[k],Math.min(.36,.039/corner.distanceTo(section[k])));
+            const a=side((j+7)%8),b=side((j+1)%8);
+            for(let k=0;k<=steps;k++){
+              const t=k/steps;
+              const pt=a.clone().lerp(corner,t).lerp(corner.clone().lerp(b,t),t);
+              vertices.push(x+dx+pt.x,y,z+pt.z);
+              wear.push(Math.max(lip,4*t*(1-t)));
+            }
+          }
+        }
+        for(let r=1;r<rows.length;r++)for(let j=0;j<cols;j++){
+          const a=r*cols+j,b=r*cols+(j+1)%cols;
+          indices.push(a-cols,b-cols,b,a-cols,b,a);
+        }
+        const last=(rows.length-1)*cols;
+        for(let j=1;j<cols-1;j++)indices.push(0,j+1,j,last,last+j,last+j+1);
+        const geo=new T.BufferGeometry();
+        geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+        geo.setAttribute('edgeWear',new T.Float32BufferAttribute(wear,1));
+        geo.setIndex(indices);geo.computeVertexNormals();piece(geo,id);
+        return;
+      }
       for(const [y,w,h,z=0,dx=0] of stations){
         const i=vertices.length/3;
         for(const [a,b] of [[-.63,1],[.63,1],[1,.48],[1,-.52],[.58,-1],[-.58,-1],[-1,-.52],[-1,.48]])
@@ -1779,8 +1830,8 @@ function spacecraft(level){
         tube(iron,.48*s,-.46,.028,.064,.89);
         tube(trim,.48*s,-.67,.028,.067,.09);
         tube(brass,.48*s,-.86,.028,.057,.052);
-        tube(iron,.53*s,.31,.032,.071,.32,.055);
-        tube(8,.53*s,.474,.032,.045,.013);
+        tube(iron,.51*s,.46,.032,.071,.23,.055);
+        tube(8,.51*s,.576,.032,.045,.013);
         box(steel,s*.237,-.913,-.16,.1,.207,.138);
         box(lamp,s*.238,-1.021,-.17,.062,.012,.014);
       }
@@ -1813,16 +1864,26 @@ function spacecraft(level){
       }
       for(let j=-1;j<=1;j++){
         const x=s*(.691-.087*j),z=.244*j-.016,y=-1.126+.035*j;
-        tube(iron,x,y+.166,z,.141,.308,.133);
-        tube(hot,x,y,z,.092,.036,.096);
-        if(mid){
-          tube(steel,x,y+.113,z,.148,.099);
-          tube(brass,x,y+.045,z,.135,.024);
-          rim(trim,x,y,z,.111,.014);
-          tube(9,x,y-.019,z,.065,.005);
+        if(!mid){
+          tube(iron,x,y+.166,z,.141,.308,.133);
+          tube(hot,x,y,z,.092,.036,.096);
+          continue;
         }
+        // The bell is open all the way to the recessed emitter. No end
+        // faces on the outer sleeves can cut across the combustion chamber.
+        const lathe=(id,profile)=>piece(new T.LatheGeometry(
+          profile.map(([r,d])=>new T.Vector2(r,d)),close?32:12),id,x,y,z);
+        lathe(11+j,close?[
+          [.069,.091],[.071,.079],[.075,.075],[.076,.064],[.073,.061],
+          [.076,.058],[.084,.053],[.086,.048],[.083,.044],[.085,.042],
+          [.094,.029],[.097,.025],[.095,.02],[.097,.017],[.102,.003],
+          [.103,-.008],[.108,-.014],[.12,-.016],[.129,-.009],[.136,.004],
+          [.139,.061],[.147,.067],[.148,.15],[.133,.32]
+        ]:[[.069,.091],[.085,.045],[.103,-.009],[.12,-.016],[.14,.007],[.14,.32]]);
+        lathe(15+j,[[0,.093],[.045,.089],[.071,.085]]);
+        rim(trim,x,y-.008,z,.121,.006);
         if(close){
-          rim(iron,x,y-.009,z,.094,.008);
+          rim(brass,x,y+.06,z,.141,.004);
           rim(trim,x,y+.149,z,.147,.006);
           rim(trim,x,y+.082,z,.147,.006);
           for(let k=0;k<16;k++){
@@ -1848,18 +1909,35 @@ const hullShader=alloy+`
     vec3 base=finish<.5?vec3(.96,.854,.657):finish<1.5?vec3(.105,.182,.27):
       finish<2.5?vec3(.031,.04,.056):finish<3.5?vec3(.73,.38,.09):
       finish<4.5?vec3(.009,.05,.095):vec3(.33,.38,.42);
-    float grain=n(p*vec3(91.,344.,137.));
+    float brush=n(p*vec3(740.,29.,640.));
+    float grain=n(p*vec3(210.,306.,240.));
     float variation=n(p*27.);
-    float seam=abs(fract(p.y*3.7+abs(p.x)*.51)-.5);
-    float panel=finish<1.5?mix(.38,1.,smoothstep(.002,.019,seam))*(.92+.15*variation):1.;
-    float gloss=id==4.?1.:.35+.33*grain;
-    vec3 R=reflect(-v,norm);
-    float spec=pow(max(0.,dot(R,l)),mix(12.,175.,gloss));
-    vec3 env=textureCube(skyMap,R).rgb;
-    vec3 c=base*panel*(vec3(.079,.102,.14)+1.1*sun*vec3(1.,.88,.68)+.023*grain+.13*state.x)
-       +(.09+.47*gloss)*(env*.54+.075*edge+spec*vec3(2.,1.62,1.1));
-    // Dark contact shadows at the shoulder joints and recessed aft equipment.
     float x=abs(p.x);
+    float ridge=clamp((finish-id)*4.,0.,1.);
+    float nick=smoothstep(.46,.76,grain*.63+variation*.37)*ridge;
+    float scratch=smoothstep(.79,.93,brush)*smoothstep(.4,.7,variation);
+    // Narrow machined grooves, with a dark bed and a catching lip.
+    float groove=fract(p.y*3.7+x*.51)-.5;
+    float seam=abs(groove);
+    float panel=id<1.5?mix(.13,1.,smoothstep(.004,.028,seam))*(.93+.11*variation):1.;
+    float lip=id<1.5?smoothstep(.006,.012,groove)*(1.-smoothstep(.012,.018,groove)):0.;
+    if(id==0.)base=mix(base,vec3(.26,.29,.32),nick*.85);
+    vec3 R=reflect(-v,norm);
+    float highlight=max(0.,dot(R,l));
+    float spec=pow(highlight,id==0.?82.:46.+brush*90.);
+    vec3 env=textureCube(skyMap,R).rgb;
+    float ceramic=1.-step(.5,id);
+    float metalness=1.-ceramic*.73;
+    float brushed=1.+metalness*(brush-.5)*.38;
+    float roughness=.92+.13*grain+scratch*.46;
+    vec3 sunlight=vec3(1.,.865,.67);
+    vec3 c=base*panel*brushed*(vec3(.079,.102,.14)+1.04*sun*sunlight+.022*grain+.13*state.x);
+    float sheen=pow(max(0.,dot(R,l)),9.)*.24;
+    c+=roughness*(.19+metalness*.55+edge*.46)*(env*.58+edge*.13+
+       sunlight*(spec*3.3+sheen+lip*sun*.42));
+    c+=vec3(.76,.84,1.)*(ridge*.11+metalness*.052)*pow(max(R.z,0.),6.);
+    c+=sunlight*(.19*ridge+.25*nick+.11*scratch)*sun;
+    // Dark contact shadows at the shoulder joints and recessed aft equipment.
     float valley=smoothstep(.29,.48,x)*(1.-smoothstep(.49,.61,x));
     float occlusion=1.-.83*valley*(1.-smoothstep(.07,.29,p.z));
     if(p.y<-.6)occlusion*=.42+.58*smoothstep(-.98,-.6,p.y);
@@ -1880,59 +1958,110 @@ const hullShader=alloy+`
         if(line<.02&&p.z>.08)c*=.33;
       }
     }
-    float thrust=max(.0,state.z-drive.x*sign(p.x)*.25);
+    float thrust=max(.0,state.z-drive.x*sign(p.x)*.29);
     float pulse=.985+.015*sin(12.*state.y+14.*p.z+3.*p.x);
     if(p.y<-.78&&abs(p.x)>.46)c+=vec3(1.,.36,.052)*(.003+.018*thrust)*smoothstep(.78,1.19,-p.y);
     if(id==6.)c=vec3(.69,1.3,1.7);
     if(id==8.)c=vec3(1.,.47,.15)*(.09+drive.y*3.);
-    if(id==7.||id==9.){
-      float f=id==9.?1.:.32;
-      c=vec3(1.,.22,.019)*(.82+thrust*1.74)*(.6+.65*variation)*pulse*f+vec3(1.,.68,.39)*thrust*thrust*.72*f;
+    if(id==7.)c=vec3(1.,.32,.042)*(1.1+thrust*2.);
+    if(id>=10.){
+      // Local cylindrical coordinates keep the rings centred on each bell.
+      float row=id-(id<14.?11.:15.);
+      vec2 bore=vec2(x-.691+.087*row,p.z+.016-.244*row);
+      float r=length(bore),d=p.y+1.126-.035*row;
+      float angle=atan(bore.y,bore.x+.000001);
+      float burn=(.58+thrust*1.42)*pulse;
+      if(id<14.){
+        float temper=smoothstep(.004,.096,d);
+        vec3 oxide=mix(vec3(.155,.071,.038),vec3(.046,.062,.099),temper);
+        float ribs=.5+.5*cos(angle*32.);
+        c=oxide*(.28+sun+.3*brush)+vec3(1.,.84,.6)*(spec+.19*edge);
+        if(r<.108){
+          float ring=exp(-450.*abs(d-.024))+exp(-390.*abs(d-.049))+exp(-490.*abs(d-.072));
+          float heat=.012+.24*pow(clamp(d/.09,0.,1.),2.);
+          c=c*.31+vec3(1.,.255,.038)*burn*(heat*(.63+.37*ribs)+ring*.37);
+        }
+      }else{
+        float f=r/.071;
+        float fire=n(vec3(bore*72.,state.y*3.+row));
+        float flame=exp(-5.6*f*f)*(.75+.53*fire);
+        c=(vec3(1.,.205,.016)*(.36+.47*fire)+vec3(4.6,2.97,1.14)*flame)*burn;
+        c*=1.-.64*smoothstep(.84,1.,f);
+      }
     }
     gl_FragColor=vec4(fadeArea(c),1.);
 `;
-// A single set of crossed plumes and nozzle halos. Positions are displaced
-// along the ship axis on the GPU, including the two reverse jets.
+// One light mesh. The shader stretches the plume along the nozzle axis,
+// rotating its width toward the eye so there is no crossing pair of sheets.
 function shipLight(){
   return shared('jetSheets',()=>assembly(piece=>{
     for(const s of [-1,1]){
       for(let i=-1;i<=1;i++){
         const x=s*(.691-.087*i),y=-1.151+.035*i,z=.244*i-.016;
-        piece(new T.PlaneGeometry(.66,.66).rotateX(Math.PI/2),0,x,y,z);
-        for(const a of [0,Math.PI/2])
-          piece(new T.PlaneGeometry(.218,1).translate(0,-.5,0).rotateY(a),1,x,y,z);
+        piece(new T.PlaneGeometry(.76,.76).rotateX(Math.PI/2),0,x,y,z);
+        piece(new T.PlaneGeometry(.3,1),1,x,y,z);
       }
-      piece(new T.PlaneGeometry(.295,.295).rotateX(Math.PI/2),2,s*.53,.49,.032);
-      piece(new T.PlaneGeometry(.125,.5).translate(0,.25,0),3,s*.53,.49,.032);
+      piece(new T.PlaneGeometry(.25,.25).rotateX(Math.PI/2),2,s*.51,.586,.032);
+      piece(new T.PlaneGeometry(.125,1),3,s*.51,.586,.032);
+      piece(new T.PlaneGeometry(.08,1),5,s*1.03,-.54,-.04);
     }
   },[]));
 }
 const jetVS=`
   attribute float part;
   varying vec2 q;
-  varying float intensity,halo,facing;
+  varying float intensity,plume,facing,seed;
   uniform vec4 state,drive;
   void main(){
-    vec3 pos=position;
     q=uv*2.-1.;
-    halo=mod(part,2.);
-    vec3 eye=isOrthographic?vec3(0.,0.,1.):normalize(-(modelViewMatrix*vec4(pos,1.)).xyz);
-    facing=smoothstep(.32,.89,abs(dot(normalize(normalMatrix*normal),eye)));
-    intensity=part>1.5?drive.y:max(0.,state.z-drive.x*sign(pos.x)*.25);
-    if(part==1.)pos.y+=.5*(1.-q.y)*(1.-(.058+.79*intensity));
-    if(part==3.){pos.y-=.25*(1.+q.y)*(1.-intensity);q.y=-q.y;}
+    plume=mod(part,2.);
+    float s=sign(position.x);
+    seed=position.z*27.+s*5.;
+    intensity=part>3.5?max(0.,-s*drive.x):
+      part>1.5?drive.y:max(0.,state.z-drive.x*s*.29);
+    vec3 pos=position;
+    facing=1.;
+    if(plume>.5){
+      float radius=part==1. ? .15 : part==3. ? .0625 : .04;
+      vec3 source=pos-vec3(q.x*radius,.5*q.y,0.);
+      vec3 dir=part>3.5?vec3(s,0.,0.):vec3(0.,part==1.?-1.:1.,0.);
+      vec3 axis=normalize(normalMatrix*dir);
+      vec3 eye=isOrthographic?vec3(0.,0.,1.):normalize(-(modelViewMatrix*vec4(source,1.)).xyz);
+      vec3 side=cross(axis,eye);
+      facing=smoothstep(.035,.3,length(side));
+      vec3 across=normalize((vec4(side,0.)*modelViewMatrix).xyz+vec3(.000001));
+      float extent=part==1.?(.055+.48*intensity+.44*intensity*intensity):
+        (part==3.?.56:.3)*intensity;
+      pos=source+across*q.x*radius+dir*.5*(1.-q.y)*extent;
+    }
     gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
   }`;
 const jetFS=`
   varying vec2 q;
-  varying float intensity,halo,facing;
+  varying float intensity,plume,facing,seed;
   void main(){
-    float a=exp(-5.8*dot(q,q))*(.085+.36*intensity);
-    if(halo>.5){
+    float r=dot(q,q);
+    float a=exp(-6.5*r)*(.042+.27*intensity)+exp(-28.*r)*.13*intensity;
+    vec3 color=vec3(1.45,.51,.12)+vec3(.1,.24,.28)*intensity;
+    if(plume>.5){
       float t=.5-.5*q.y;
-      a=exp(-q.x*q.x*(3.+9.*t)-3.*t)*(1.-t)*intensity*.8*facing*smoothstep(0.,.16,t);
+      float flow=t*7.-state.y*12.;
+      float wave=n(vec3(q.x*3.,flow,seed))-.5;
+      float x=q.x+wave*.14*t;
+      float narrow=1.+t*.94+.085*sin(t*28.-state.y*5.);
+      float core=exp(-11.*x*x*narrow*narrow);
+      float flame=exp(-4.*x*x)*(1.+wave*.6);
+      a=(core+.48*flame)*exp(-2.6*t)*(1.-t)*intensity*facing*smoothstep(0.,.09,t);
+      color+=vec3(.4,.7,.77)*core;
+      // Flecks carried by the boost plume, evaluated only on its sheets.
+      if(intensity>1.){
+        vec2 stream=vec2(x*7.,flow*1.35);
+        float spark=step(.87,n(vec3(floor(stream),seed)));
+        vec2 cell=(fract(stream)-.5)*vec2(11.,3.);
+        a+=spark*exp(-dot(cell,cell))*(intensity-1.)*facing*(1.-t);
+      }
     }
-    gl_FragColor=vec4(vec3(1.6,.61,.17)+vec3(.3,.49,.68)*intensity,a*(1.-state.w*.7));
+    gl_FragColor=vec4(color,a*(1.-state.w*.7));
 `;
 HG.createShip=function(){
   const g=group('Ship'),body=group('Ship:hull'),data=style(g);
@@ -1954,22 +2083,38 @@ HG.createShip=function(){
     if(value!=='auto'&&!levels.includes(value))throw new RangeError('Unknown ship LOD');
     lod=value;if(value!=='auto')detail(levels.indexOf(value));
   };
-  g.setBank=r=>body.rotation.y=r;
-  g.setThrust=v=>{thrust=sat(v);engines();};
+  let bank=0,roll=0,started=false,pitch=0,velocity=0;
+  g.setBank=r=>{bank=r;if(!started)body.rotation.y=roll=r;};
+  g.setThrust=v=>thrust=sat(v);
   g.setBoost=v=>boost=sat(v);
   g.setBrake=v=>brake=sat(v);
   g.setTurn=v=>turn=Math.min(1,Math.max(-1,v));
-  function engines(){
-    data.state.z=(thrust+.65*boost)*(1-brake)+.36*Math.sin(transition*Math.PI);
-    data.drive.set(turn,brake,transition,Math.pow(Math.sin(transition*Math.PI),5));
-  }
   g.setTransition=t=>{
-    transition=sat(t);body.visible=transition<1;engines();
+    transition=sat(t);body.visible=transition<1;
+    data.drive.z=transition;data.drive.w=Math.pow(Math.sin(transition*Math.PI),5);
   };
   g.getTransition=()=>transition;
-  g.getDrive=()=>data.state.z;
+  g.getDrive=()=>(thrust+.65*boost)*(1-brake)+.36*Math.sin(transition*Math.PI);
   g.update=(dt,camera,height=frameHeight/(window.devicePixelRatio||1))=>{
-    data.state.y+=dt;engines();
+    data.state.y+=dt;
+    const time=data.state.y,target=g.getDrive();
+    const damp=(from,to,rate)=>!started||dt===0?to:to+(from-to)*Math.exp(-dt*rate);
+    data.state.z=damp(data.state.z,target,target>data.state.z?18:12);
+    data.drive.x=damp(data.drive.x,turn,15);
+    data.drive.y=damp(data.drive.y,brake,19);
+    roll=damp(roll,bank,10);
+    // Analytic underdamped spring for a small nose dip and recovery.
+    // Motion belongs to the hull alone, preserving host steering and picking.
+    const rest=.024*target-.063*brake;
+    const error=pitch-rest,w=10,d=7,s=Math.sin(dt*w),c=Math.cos(dt*w),a=Math.exp(-dt*d);
+    pitch=rest+a*(error*c+(velocity+d*error)*s/w);
+    velocity=a*(velocity*c-(d*velocity+(w*w+d*d)*error)*s/w);
+    const motion=g.currentLOD==='cursor'?0:1-transition;
+    const idle=motion*(1-sat(target*3+brake+Math.abs(turn)));
+    body.position.z=.008*idle*Math.sin(time*1.34);
+    body.rotation.set(motion*(pitch+.0016*boost*Math.sin(time*52))+.005*idle*Math.sin(time),
+      roll+.008*idle*Math.sin(time*.85),-.031*motion*data.drive.x);
+    started=true;
     if(camera&&height&&lod==='auto'){
       g.getWorldPosition(pos);g.getWorldScale(scale);
       camera.updateWorldMatrix(true,false);pos.applyMatrix4(camera.matrixWorldInverse);
