@@ -2032,7 +2032,7 @@ const jetVS=`
       vec3 across=normalize((vec4(side,0.)*modelViewMatrix).xyz+vec3(.000001));
       float extent=part==1.?(.055+.48*intensity+.44*intensity*intensity):
         (part==3.?.56:.3)*intensity;
-      pos=source+across*q.x*radius+dir*.5*(1.-q.y)*extent;
+      pos=source+across*q.x*radius*1.42+dir*.5*(1.-q.y)*extent;
     }
     gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
   }`;
@@ -2047,18 +2047,21 @@ const jetFS=`
       float t=.5-.5*q.y;
       float flow=t*7.-state.y*12.;
       float wave=n(vec3(q.x*3.,flow,seed))-.5;
-      float x=q.x+wave*.14*t;
-      float narrow=1.+t*.94+.085*sin(t*28.-state.y*5.);
-      float core=exp(-11.*x*x*narrow*narrow);
-      float flame=exp(-4.*x*x)*(1.+wave*.6);
-      a=(core+.48*flame)*exp(-2.6*t)*(1.-t)*intensity*facing*smoothstep(0.,.09,t);
-      color+=vec3(.4,.7,.77)*core;
+      // Keep the hot spot near the throat. Let the gold envelope carry the tail.
+      float width=(.86+.12*sin(5.*t)-.58*t)*(1.+.09*wave);
+      float x=(q.x+wave*.09*t)/width;
+      float core=exp(-10.*x*x-37.*t*t);
+      float flame=exp(-3.1*x*x)*(1.+wave*.32);
+      float fade=(1.-smoothstep(.08,1.,t))*smoothstep(0.,.045,t);
+      a=(.77*flame+.49*core)*exp(-.95*t)*intensity*facing*fade;
+      vec3 gold=mix(vec3(.82,.139,.009),vec3(1.5,.49,.055),flame);
+      color=mix(gold,vec3(3.2,2.48,1.51),core);
       // Flecks carried by the boost plume, evaluated only on its sheets.
       if(intensity>1.){
         vec2 stream=vec2(x*7.,flow*1.35);
         float spark=step(.87,n(vec3(floor(stream),seed)));
         vec2 cell=(fract(stream)-.5)*vec2(11.,3.);
-        a+=spark*exp(-dot(cell,cell))*(intensity-1.)*facing*(1.-t);
+        a+=spark*exp(-dot(cell,cell))*(intensity-1.)*facing*fade*flame;
       }
     }
     gl_FragColor=vec4(color,a*(1.-state.w*.7));
