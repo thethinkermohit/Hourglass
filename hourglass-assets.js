@@ -1102,7 +1102,7 @@ HG.createNeuron=function({stage='musing',mix,dormant}={}){
 };
 
 // Merge small rigid pieces once. The part attribute selects a finish in one draw.
-function assembly(build){
+function assembly(build,uv=null){
   const xyz=[],norm=[],part=[];
   build((geo,id,x=0,y=0,z=0,rot=0)=>{
     geo.rotateZ(rot);geo.translate(x,y,z);
@@ -1110,11 +1110,13 @@ function assembly(build){
     for(let i=0;i<(geo.index||a.position).count;i++){
       const j=geo.index?geo.index.getX(i):i;
       for(const [dst,src] of [[xyz,a.position],[norm,a.normal]])dst.push(src.getX(j),src.getY(j),src.getZ(j));
+      if(uv)uv.push(a.uv.getX(j),a.uv.getY(j));
       part.push(id);
     }
     geo.dispose();
   });
   const geo=new T.BufferGeometry();
+  if(uv)geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
   for(const [name,array,size] of [['position',xyz,3],['normal',norm,3],['part',part,1]])
     geo.setAttribute(name,new T.Float32BufferAttribute(array,size));
   return geo;
@@ -1690,66 +1692,345 @@ HG.createGateway=function({radius=66,label,toSun=false}={}){
   caption(g,label,radius*1.32);
   return g;
 };
-// Local nose +Y and dorsal side +Z for a camera-facing cursor overlay.
-HG.createShip=function(){
-  const g=group('Ship'),data=style(g);
-  const geo=shared('craft',()=>assembly(piece=>{
-    const oval=(x,y,z)=>new T.SphereGeometry(1,16,10).scale(x,y,z);
-    piece(oval(.214,1.14,.165),0,0,.02);
-    piece(oval(.132,.4,.095),3,0,.24,.121);
-    piece(oval(.109,.345,.102),2,0,.25,.13);
-    for(const sign of [-1,1]){
-      const wing=new T.Shape();
-      wing.moveTo(0,.56);wing.lineTo(sign*.88,-.71);wing.lineTo(sign*.91,-.89);
-      wing.lineTo(sign*.32,-.67);wing.lineTo(0,-.86);wing.closePath();
-      piece(new T.ExtrudeGeometry(wing,{depth:.049,bevelThickness:.025,bevelSize:.023,bevelSegments:1}),1,0,0,-.028);
-      piece(new T.BoxGeometry(.033,1.27,.05),0,sign*.455,-.177,.041,sign*.60);
-      piece(oval(.056,.15,.055),4,sign*.83,-.727,.01,sign*.32);
-      piece(new T.CylinderGeometry(.052,.087,.68,10),1,sign*.177,-.73,.025);
-      piece(new T.CylinderGeometry(.088,.073,.098,10),4,sign*.177,-1.08,.025);
-    }
-    piece(new T.BoxGeometry(.06,.57,.26),1,0,-.68,.21);
-    piece(new T.BoxGeometry(.026,.56,.03),3,0,-.68,.349);
-  }));
-  paint(add(g,geo,shader('hull',alloy+`
-    varying float finish;
-    void main(){
-      vec3 base=finish<.5?vec3(1.,.85,.59):finish<1.5?vec3(.12,.23,.39):
-        finish<2.5?vec3(.016,.057,.105):vec3(.85,.48,.12);
-      vec3 c=metal(base,finish==2.?1.:.49)*.74+base*(.14+.11*max(N.z,0.));
-      if(finish==1.){
-        // Inset wing panels, dark nacelle collars and a steel fin.
-        float x=abs(p.x),sweep=x+.61*p.y;
-        if(x>.25){
-          float seam=min(abs(sweep-.205),abs(x-.38));
-          c*=.62+.35*smoothstep(.005,.016,seam);
-          if(p.y<-.55&&x<.68)c*=.42+.27*step(.5,fract(x*37.));
-          if(x>.69)c*=.54;
-        }else if(p.y<-.64){
-          c*=.36+.32*step(.19,fract(p.y*13.));
+// Local +Y is the nose, +Z is dorsal. All stations are [y, half-width,
+// half-height, centre height]. Join chamfered frames with flat armour faces.
+function spacecraft(level){
+  return shared('ship:'+level,()=>assembly(piece=>{
+    const close=level===2,mid=level>0,segments=[7,12,24][level];
+    const bone=0,steel=1,iron=2,brass=3,glass=4,trim=5,lamp=6,hot=7;
+    function shell(id,x,stations){
+      const vertices=[],indices=[];
+      for(const [y,w,h,z=0,dx=0] of stations){
+        const i=vertices.length/3;
+        for(const [a,b] of [[-.63,1],[.63,1],[1,.48],[1,-.52],[.58,-1],[-.58,-1],[-1,-.52],[-1,.48]])
+          vertices.push(x+dx+w*a,y,z+h*b);
+        if(i)for(let j=0;j<8;j++){
+          const a=i+j,b=i+(j+1)%8;
+          indices.push(a-8,b-8,b,a-8,b,a);
         }
       }
-      if(finish<.5&&p.y<-.22)c*=.77+.23*step(.06,fract(p.y*6.));
-      if(finish==2.)c+=vec3(.035,.092,.15)*pow(max(0.,N.z),5.);
-      if(finish>3.5)c=vec3(1.,.59,.14)*(.81+state.x);
-      gl_FragColor=vec4(fadeArea(c),1.);
-  `,{side:T.DoubleSide},partVS)),data);
-  const exhaust=visual(paint(add(g,quad(),shader('exhaust',`
-    void main(){
-      float t=1.-p.y;
-      float nozzle=abs(abs(p.x)-.49);
-      float jet=exp(-nozzle*nozzle*(35.+95.*t)-2.2*t);
-      float halo=exp(-5.*p.x*p.x-3.8*t)*smoothstep(0.,.18,t);
-      gl_FragColor=vec4(vec3(1.35,.7,.17),(jet+.48*halo)*(.72+state.x)*(1.-state.w*.64));
-  `,glow)),data));
-  g.setBank=r=>g.rotation.y=r;
-  g.setThrust=v=>{
-    data.state.x=sat(v);
-    exhaust.scale.set(.36,.24+data.state.x*.63,1);
-    exhaust.position.y=-1.07-exhaust.scale.y;
+      const k=vertices.length/3-8;
+      for(let i=1;i<7;i++)indices.push(0,i+1,i,k,k+i,k+i+1);
+      const geo=new T.BufferGeometry();
+      geo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+      geo.setIndex(indices);
+      const flat=geo.toNonIndexed();flat.computeVertexNormals();piece(flat,id);geo.dispose();
+    }
+    const box=(id,x,y,z,w,l,h,angle=0)=>piece(new T.BoxGeometry(w,l,h),id,x,y,z,angle);
+    const tube=(id,x,y,z,r,l,r2=r,n=segments)=>piece(new T.CylinderGeometry(r2,r,l,n),id,x,y,z);
+    const rim=(id,x,y,z,r,t)=>piece(new T.TorusGeometry(r,t,5,segments).rotateX(Math.PI/2),id,x,y,z);
+    shell(iron,0,[[-.99,.25,.2],[-.78,.39,.286],[-.03,.4,.245],[.86,.23,.13],[1.13,.12,.055]]);
+    shell(bone,0,[[-.73,.285,.082,.222],[-.45,.315,.093,.24],[.5,.28,.115,.14],[1.11,.145,.067,.018],[1.15,.12,.04]]);
+    shell(steel,0,[[-.82,.21,.06,-.255],[.08,.29,.082,-.192],[1.08,.11,.055,-.047]]);
+    shell(glass,0,[[-.17,.202,.075,.277],[.08,.213,.12,.29],[.49,.178,.095,.246],[.87,.108,.036,.131]]);
+    if(mid){
+      shell(steel,0,[[-.32,.195,.05,.291],[-.15,.222,.077,.289],[.065,.221,.122,.289]]);
+      shell(trim,0,[[.29,.203,.115,.265],[.309,.201,.114,.263]]);
+      shell(trim,0,[[.765,.14,.053,.167],[.793,.132,.05,.159]]);
+      tube(steel,0,-.932,0,.223,.185);
+      tube(iron,0,-1.032,0,.183,.029);
+      tube(steel,0,-1.051,0,.14,.017,.14,8);
+      tube(steel,0,-1.064,0,.076,.015,.076,8);
+      rim(trim,0,-1.042,0,.198,.013);
+      if(close){
+        rim(iron,0,-1.065,0,.115,.009);
+        for(let i=0;i<8;i++){
+          const a=i*Math.PI/4;
+          piece(new T.BoxGeometry(.038,.013,.045).rotateY(a),trim,
+            .128*Math.sin(a),-1.069,.128*Math.cos(a));
+        }
+      }
+      box(lamp,0,-1.077,0,.08,.01,.009);
+      for(let i=0;i<9;i++)box(trim,0,-.68+i*.038,.311+i*.003,.29,.018,.022);
+      for(let i=0;i<7;i++)box(iron,0,-.74+i*.062,-.312+i*.004,.21,.036,.02);
+    }
+    if(close){
+      // Aft docking collar, gasket, cable guides and two service rails.
+      for(let j=0;j<32;j++){
+        const a=j*Math.PI/16;
+        piece(new T.BoxGeometry(.013,.024,.019).rotateY(a),j%4?iron:brass,
+          .187*Math.sin(a),-1.057,.187*Math.cos(a));
+      }
+      tube(iron,0,-1.079,0,.056,.013,.056,12);
+      box(lamp,0,-1.087,0,.061,.005,.008);
+      for(const sign of [-1,1]){
+        box(steel,.25*sign,-.994,.035,.067,.04,.19);
+        for(let j=0;j<6;j++)box(iron,.25*sign,-1.016,-.023+j*.024,.06,.015,.01);
+        tube(brass,.474*sign,-.9,.025,.038,.017);
+        tube(iron,.474*sign,-.914,.025,.031,.016);
+        for(let j=0;j<4;j++){
+          box(trim,sign*(.062+.034*j),-.974,.21,.016,.07,.015);
+          box(steel,sign*(.07+.037*j),-.979,-.21,.024,.07,.023);
+        }
+      }
+    }
+    for(const s of [-1,1]){
+      // Swept struts, wing tips and outboard drive housings.
+      shell(steel,0,[[-.85,.235,.053,-.09,.51*s],[-.61,.4,.09,-.06,.63*s],
+        [-.45,.42,.08,-.05,.65*s],[.51,.16,.035,0,.31*s],[.68,.07,.022,0,.25*s]]);
+      shell(bone,.628*s,[[-.862,.156,.23,.013],[-.51,.178,.26,.04],[.11,.15,.18,.06,-.04*s],[.55,.069,.067,.024,-.139*s]]);
+      shell(steel,.73*s,[[-.92,.135,.095,-.177],[-.42,.17,.13,-.133],[.1,.06,.04,-.04,-.133*s]]);
+      tube(lamp,s*1.01,-.546,-.04,.022,.194);
+      if(mid){
+        shell(bone,.35*s,[[-.902,.055,.124,.055],[-.552,.107,.18,.07],[.15,.066,.124,.093],[.835,.041,.054,.057,-.14*s]]);
+        shell(steel,.34*s,[[-.83,.012,.115,.22],[-.642,.018,.137,.21],[-.25,.012,.048,.196]]);
+        box(brass,.628*s,-.44,.3,.118,.046,.012);
+        box(trim,.627*s,-.51,.3,.198,.046,.013);
+        tube(iron,.48*s,-.46,.028,.064,.89);
+        tube(trim,.48*s,-.67,.028,.067,.09);
+        tube(brass,.48*s,-.86,.028,.057,.052);
+        tube(iron,.53*s,.31,.032,.071,.32,.055);
+        tube(8,.53*s,.474,.032,.045,.013);
+        box(steel,s*.237,-.913,-.16,.1,.207,.138);
+        box(lamp,s*.238,-1.021,-.17,.062,.012,.014);
+      }
+      if(close){
+        // Exposed return lines, vent banks and panel fasteners.
+        for(let j=0;j<3;j++){
+          tube(j===1?brass:steel,s*(.424+j*.036),-.72,.123-j*.02,.014,.41);
+          tube(trim,s*(.424+j*.036),-.91,.123-j*.02,.018,.043);
+          box(steel,s*.237,-1.026,-.138-j*.028,.08,.019,.009);
+        }
+        box(iron,s*.794,-.494,.062,.029,.45,.109);
+        for(let j=0;j<11;j++)box(trim,s*.812,-.694+.04*j,.062,.015,.012,.09);
+        for(let j=0;j<7;j++){
+          box(steel,s*(.751-.045*j),-.201+.093*j,.058,.026,.062,.013);
+          tube(iron,s*.217,.12+j*.062,.208-j*.012,.012,.048,.012,6);
+        }
+        for(let j=0;j<12;j++){
+          const a=j*Math.PI/6;
+          tube(trim,.165*Math.sin(a),-1.055,.165*Math.cos(a),.009,.024,.009,6);
+          box(steel,s*.345,-.52+.042*j,.25-.006*j,.097,.021,.02);
+        }
+        for(let j=0;j<5;j++){
+          tube(j===0?brass:trim,s*(.268+.026*j),-.813,.189,.01,.285,.01,7);
+          box(iron,s*.622,-.385+j*.043,.289-.005*j,.132,.022,.013);
+          box(iron,s*.322,-.954,-.046+j*.033,.056,.095,.014);
+        }
+        box(iron,s*.24,-.647,.299,.052,.22,.038);
+        box(lamp,s*.24,-.665,.32,.016,.095,.008);
+        for(let j=0;j<3;j++)box(brass,s*.32,-.158+.032*j,.215-.003*j,.061,.012,.01);
+      }
+      for(let j=-1;j<=1;j++){
+        const x=s*(.691-.087*j),z=.244*j-.016,y=-1.126+.035*j;
+        tube(iron,x,y+.166,z,.141,.308,.133);
+        tube(hot,x,y,z,.092,.036,.096);
+        if(mid){
+          tube(steel,x,y+.113,z,.148,.099);
+          tube(brass,x,y+.045,z,.135,.024);
+          rim(trim,x,y,z,.111,.014);
+          tube(9,x,y-.019,z,.065,.005);
+        }
+        if(close){
+          rim(iron,x,y-.009,z,.094,.008);
+          rim(trim,x,y+.149,z,.147,.006);
+          rim(trim,x,y+.082,z,.147,.006);
+          for(let k=0;k<16;k++){
+            const a=k*Math.PI/8;
+            piece(new T.BoxGeometry(.02,.068,.012).rotateY(a),k%4?steel:trim,
+              x+.139*Math.sin(a),y+.039,z+.139*Math.cos(a));
+          }
+        }
+      }
+    }
+  }));
+}
+const hullShader=alloy+`
+  varying float finish;
+  uniform vec4 drive;
+  void main(){
+    float id=floor(finish+.5);
+    vec3 norm=normalize(N);
+    vec3 v=isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-w);
+    vec3 l=normalize(keyPos-w+vec3(.0001));
+    float sun=max(0.,dot(norm,l));
+    float edge=pow(1.-clamp(dot(norm,v),0.,1.),3.);
+    vec3 base=finish<.5?vec3(.96,.854,.657):finish<1.5?vec3(.105,.182,.27):
+      finish<2.5?vec3(.031,.04,.056):finish<3.5?vec3(.73,.38,.09):
+      finish<4.5?vec3(.009,.05,.095):vec3(.33,.38,.42);
+    float grain=n(p*vec3(91.,344.,137.));
+    float variation=n(p*27.);
+    float seam=abs(fract(p.y*3.7+abs(p.x)*.51)-.5);
+    float panel=finish<1.5?mix(.38,1.,smoothstep(.002,.019,seam))*(.92+.15*variation):1.;
+    float gloss=id==4.?1.:.35+.33*grain;
+    vec3 R=reflect(-v,norm);
+    float spec=pow(max(0.,dot(R,l)),mix(12.,175.,gloss));
+    vec3 env=textureCube(skyMap,R).rgb;
+    vec3 c=base*panel*(vec3(.079,.102,.14)+1.1*sun*vec3(1.,.88,.68)+.023*grain+.13*state.x)
+       +(.09+.47*gloss)*(env*.54+.075*edge+spec*vec3(2.,1.62,1.1));
+    // Dark contact shadows at the shoulder joints and recessed aft equipment.
+    float x=abs(p.x);
+    float valley=smoothstep(.29,.48,x)*(1.-smoothstep(.49,.61,x));
+    float occlusion=1.-.83*valley*(1.-smoothstep(.07,.29,p.z));
+    if(p.y<-.6)occlusion*=.42+.58*smoothstep(-.98,-.6,p.y);
+    if(id==4.){
+      c=vec3(.002,.01,.023)+env*.76+vec3(.28,.58,.81)*
+         (.33*edge+.38*drive.w+pow(max(0.,R.z),14.)*.24+spec);
+      float streak=(p.y-.15-(drive.z-.4)*2.7)+.7*p.x;
+      c+=vec3(1.,.86,.56)*exp(-streak*streak*96.)*drive.w;
+    }else{
+      c*=occlusion;
+      if(id==0.&&p.y<-.8)c*=.33;
+      if(id==0.&&x>.49&&p.z<.1)c*=.16;
+      if(id<=1.&&p.y>-.76){
+        float line=abs(fract((p.y+x*.26)*5.)-.5);
+        float strip=abs(x-.583+.105*p.y);
+        if(strip<.024&&p.z>.12)c*=vec3(.21,.25,.32);
+        if(strip<.007&&p.z>.12)c+=vec3(.36,.16,.02);
+        if(line<.02&&p.z>.08)c*=.33;
+      }
+    }
+    float thrust=max(.0,state.z-drive.x*sign(p.x)*.25);
+    float pulse=.985+.015*sin(12.*state.y+14.*p.z+3.*p.x);
+    if(p.y<-.78&&abs(p.x)>.46)c+=vec3(1.,.36,.052)*(.003+.018*thrust)*smoothstep(.78,1.19,-p.y);
+    if(id==6.)c=vec3(.69,1.3,1.7);
+    if(id==8.)c=vec3(1.,.47,.15)*(.09+drive.y*3.);
+    if(id==7.||id==9.){
+      float f=id==9.?1.:.32;
+      c=vec3(1.,.22,.019)*(.82+thrust*1.74)*(.6+.65*variation)*pulse*f+vec3(1.,.68,.39)*thrust*thrust*.72*f;
+    }
+    gl_FragColor=vec4(fadeArea(c),1.);
+`;
+// A single set of crossed plumes and nozzle halos. Positions are displaced
+// along the ship axis on the GPU, including the two reverse jets.
+function shipLight(){
+  return shared('jetSheets',()=>assembly(piece=>{
+    for(const s of [-1,1]){
+      for(let i=-1;i<=1;i++){
+        const x=s*(.691-.087*i),y=-1.151+.035*i,z=.244*i-.016;
+        piece(new T.PlaneGeometry(.66,.66).rotateX(Math.PI/2),0,x,y,z);
+        for(const a of [0,Math.PI/2])
+          piece(new T.PlaneGeometry(.218,1).translate(0,-.5,0).rotateY(a),1,x,y,z);
+      }
+      piece(new T.PlaneGeometry(.295,.295).rotateX(Math.PI/2),2,s*.53,.49,.032);
+      piece(new T.PlaneGeometry(.125,.5).translate(0,.25,0),3,s*.53,.49,.032);
+    }
+  },[]));
+}
+const jetVS=`
+  attribute float part;
+  varying vec2 q;
+  varying float intensity,halo,facing;
+  uniform vec4 state,drive;
+  void main(){
+    vec3 pos=position;
+    q=uv*2.-1.;
+    halo=mod(part,2.);
+    vec3 eye=isOrthographic?vec3(0.,0.,1.):normalize(-(modelViewMatrix*vec4(pos,1.)).xyz);
+    facing=smoothstep(.32,.89,abs(dot(normalize(normalMatrix*normal),eye)));
+    intensity=part>1.5?drive.y:max(0.,state.z-drive.x*sign(pos.x)*.25);
+    if(part==1.)pos.y+=.5*(1.-q.y)*(1.-(.058+.79*intensity));
+    if(part==3.){pos.y-=.25*(1.+q.y)*(1.-intensity);q.y=-q.y;}
+    gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
+  }`;
+const jetFS=`
+  varying vec2 q;
+  varying float intensity,halo,facing;
+  void main(){
+    float a=exp(-5.8*dot(q,q))*(.085+.36*intensity);
+    if(halo>.5){
+      float t=.5-.5*q.y;
+      a=exp(-q.x*q.x*(3.+9.*t)-3.*t)*(1.-t)*intensity*.8*facing*smoothstep(0.,.16,t);
+    }
+    gl_FragColor=vec4(vec3(1.6,.61,.17)+vec3(.3,.49,.68)*intensity,a*(1.-state.w*.7));
+`;
+HG.createShip=function(){
+  const g=group('Ship'),body=group('Ship:hull'),data=style(g);
+  g.add(body);
+  data.drive=new T.Vector4();
+  const hull=paint(add(body,spacecraft(2),shader('hull',hullShader,{},partVS)),data);
+  const jets=visual(paint(add(body,shipLight(),shader('jet',jetFS,{...glow,side:T.DoubleSide},jetVS)),data));
+  jets.frustumCulled=false;
+  let thrust=0,boost=0,brake=0,turn=0,transition=0,lod='auto';
+  // Hide only the visual body during first person. The root is still
+  // available for the host to move and for the chase camera to follow.
+  const levels=['cursor','medium','close'],pos=new V(),scale=new V();
+  function detail(i){
+    if(g.currentLOD===levels[i])return;
+    hull.geometry=spacecraft(i);g.currentLOD=levels[i];
+  }
+  detail(2);
+  g.setLOD=value=>{
+    if(value!=='auto'&&!levels.includes(value))throw new RangeError('Unknown ship LOD');
+    lod=value;if(value!=='auto')detail(levels.indexOf(value));
   };
-  g.setThrust(0);g.update=dt=>{data.state.y+=dt;exhaust.scale.x=.36+.01*Math.sin(data.state.y*23);};
+  g.setBank=r=>body.rotation.y=r;
+  g.setThrust=v=>{thrust=sat(v);engines();};
+  g.setBoost=v=>boost=sat(v);
+  g.setBrake=v=>brake=sat(v);
+  g.setTurn=v=>turn=Math.min(1,Math.max(-1,v));
+  function engines(){
+    data.state.z=(thrust+.65*boost)*(1-brake)+.36*Math.sin(transition*Math.PI);
+    data.drive.set(turn,brake,transition,Math.pow(Math.sin(transition*Math.PI),5));
+  }
+  g.setTransition=t=>{
+    transition=sat(t);body.visible=transition<1;engines();
+  };
+  g.getTransition=()=>transition;
+  g.getDrive=()=>data.state.z;
+  g.update=(dt,camera,height=frameHeight/(window.devicePixelRatio||1))=>{
+    data.state.y+=dt;engines();
+    if(camera&&height&&lod==='auto'){
+      g.getWorldPosition(pos);g.getWorldScale(scale);
+      camera.updateWorldMatrix(true,false);pos.applyMatrix4(camera.matrixWorldInverse);
+      const px=1.15*scale.y*height*camera.projectionMatrix.elements[5]/
+        (camera.isOrthographic?1:Math.max(.001,-pos.z));
+      detail(px<72?0:px<225?1:2);
+    }
+  };
   return g;
+};
+// The host supplies world flight and the transition clock. Follow orientation
+// with damping, keeping the pivot on the moving ship even at high speed.
+HG.createChaseCamera=function(ship,camera,{lag=.14,fov=camera.fov,fovGain=5,distance=4.5,height=1.56}={}){
+  const point=new V(),offset=new V(),scale=new V();
+  const aim=new T.Quaternion(),follow=new T.Quaternion(),parent=new T.Quaternion();
+  const pitch=new T.Quaternion(),axis=new V(1,0,0);
+  let enabled=true,snap=true,zoom=fov;
+  const api={lag,fov,fovGain,distance,height,
+    setEnabled(on){enabled=!!on;if(!enabled)snap=true;},
+    update(dt){
+      if(!enabled)return;
+      ship.updateWorldMatrix(true,false);
+      ship.matrixWorld.decompose(point,aim,scale);
+      const t=ship.getTransition(),k=t*t*(3-2*t);
+      const damping=snap||api.lag<=0?1:1-Math.exp(-Math.max(0,dt)/api.lag);
+      follow.slerp(aim,k===1?1:1-Math.pow(1-damping,1/(1-k)));snap=false;
+      zoom+=(api.fov+api.fovGain*ship.getDrive()-zoom)*damping;
+      offset.set(0,-api.distance+(api.distance+1.16)*k,api.height+(.52-api.height)*k);
+      offset.multiply(scale).applyQuaternion(follow);
+      camera.position.copy(point).add(offset);
+      camera.quaternion.copy(follow).multiply(pitch.setFromAxisAngle(axis,Math.PI/2-.075*(1-k)));
+      if(camera.parent){
+        camera.parent.updateWorldMatrix(true,false);
+        camera.parent.worldToLocal(camera.position);
+        camera.quaternion.premultiply(camera.parent.getWorldQuaternion(parent).invert());
+      }
+      const target=zoom+(api.fov-zoom)*k;
+      if(camera.fov!==target){camera.fov=target;camera.updateProjectionMatrix();}
+      camera.updateMatrixWorld();
+    }
+  };
+  return api;
+};
+HG.createChaseReticle=function(container=document.body){
+  const node=document.createElement('div');
+  const position=container.style.position;
+  const relative=container!==document.body&&getComputedStyle(container).position==='static';
+  if(relative)container.style.position='relative';
+  node.style.cssText='position:'+(container===document.body?'fixed':'absolute')+
+    ';left:0;top:0;pointer-events:none;z-index:3;width:114px;height:78px;filter:drop-shadow(0 0 3px #112430)';
+  node.setAttribute('aria-hidden','true');
+  node.innerHTML=`<svg width="114" height="78" viewBox="-57 -39 114 78" fill="none" stroke="#c0ebfa" stroke-width=".8">
+    <circle r="2" fill="#ffe1a3" stroke="none"/><circle r="7" opacity=".68"/>
+    <circle r="29" stroke-dasharray="1 4.062" opacity=".78"/>
+    ${[0,90,180,270].map(a=>`<g transform="rotate(${a})">
+      <path d="M11 0H23M27 0H34M24 5A24.5 24.5 0 0 1 5 24" />
+      <path stroke="#ffda8b" stroke-width="1.6" d="M17 6A18 18 0 0 1 6 17"/></g>`).join('')}
+    <path d="M-55 -5H-43L-38 0L-43 5H-50M55 -5H43L38 0L43 5H50"/></svg>`;
+  container.append(node);node.hidden=true;
+  return {setPosition(x,y){node.style.transform='translate('+(x-57)+'px,'+(y-39)+'px)';},
+    show(on=true){node.hidden=!on;},hide(){node.hidden=true;},dispose(){node.remove();if(relative)container.style.position=position;}};
 };
 // First-person display. Positions and target radii use container-local CSS px.
 // Radar x/y are offsets in a unit disc (+y down), heading is clockwise radians
@@ -2266,6 +2547,10 @@ HG.createVisor=function(camera){
   }
   function reticle(){
     if(!data.reticle)return;
+    if(hold>0||cue>0){
+      arc(0,0,31,-90,-90+360*(cue>0?1:hold),gold,1.8,1);
+      if(cue>0)text('TURN  180°',0,51,10,gold,'center');
+    }
     for(let i=0;i<4;i++){
       c.save();c.rotate(i*Math.PI/2);
       line([9,0,26,0],ice,.9,1);line([32,0,43,0],cyan,.5,.67);
@@ -2378,7 +2663,7 @@ HG.createVisor=function(camera){
   }
   const parts={location,ladder,neuron,activity,radar,target,reticle,forks};
   const prev=new T.Quaternion(),turn=new T.Quaternion();
-  let tilt=0,drift=0;
+  let tilt=0,drift=0,glance=0,hold=0,cue=0;
   // Study surface. Local origin is the instrument centre. One CSS pixel per
   // unit unless deliberately magnifying a detail for review.
   function drawPart(name,canvas,seconds,zoom=1){
@@ -2388,7 +2673,7 @@ HG.createVisor=function(camera){
     time=seconds;
     camera.getWorldQuaternion(turn);
     drift=.8*drift+.2*Math.min(1,prev.angleTo(turn)*9);prev.copy(turn);
-    tilt+=.16*(bank-tilt);
+    tilt+=.16*(bank+.62*glance-tilt);
     c.save();c.translate(w/2,h/2);
     c.scale(scale,scale);
     if(!['target','forks','reticle'].includes(name)){
@@ -2457,6 +2742,7 @@ HG.createVisor=function(camera){
   let elapsed=0;
   function update(dt){
     elapsed+=Math.max(0,dt);
+    if(cue>0){cue=Math.max(0,cue-dt);dirty.add('reticle');}
     if(animated)power+=Math.sign(goal-power)*Math.min(Math.abs(goal-power),Math.max(0,dt)/.42);
   }
   function composite(renderer,view){
@@ -2483,7 +2769,7 @@ HG.createVisor=function(camera){
     Object.assign(root.style,{width:w+'px',height:h+'px',left:box.left+'px',top:box.top+'px',opacity:alpha});
     camera.getWorldQuaternion(turn);
     drift=.84*drift+.16*Math.min(1,prev.angleTo(turn)*10);prev.copy(turn);
-    tilt+=.16*(bank-tilt);
+    tilt+=.16*(bank+.62*glance-tilt);
     const s=Math.min(.88,w/1240,h/970),margin=Math.min(w*.036,52);
     const base=h-Math.max(34,h*.071);
     const ratio=window.devicePixelRatio||1;
@@ -2542,6 +2828,13 @@ HG.createVisor=function(camera){
     setNeuron:v=>set('neuron',{title:v.name??v.title,stage:v.stage,mix:v.mix??v.areaMix}),
     setLadder:v=>set('ladder',{current:v.current??v.stage,dates:v.dates}),
     setRadar:v=>set('radar',v),setActivity:v=>set('activity',v),
+    setGlance:r=>glance=r,
+    setHold(v){
+      v=sat(v);
+      if(v===1&&hold<1)cue=.52;
+      if(hold!==v)dirty.add('reticle');
+      hold=v;
+    },
     show,hide:()=>show(false),setBank:r=>bank=r,setPower,update,render,drawPart,glass,
     dispose(){
       if(automaticVisor===composite)automaticVisor=null;

@@ -434,7 +434,7 @@ function inspect(i){
 });
 function build(){
   if(ship)ship.dispose();
-  ship=HG.createShip();overlay.add(ship);ship.scale.setScalar(16);
+  ship=HG.createShip();ship.setLOD("cursor");overlay.add(ship);ship.scale.setScalar(16);
   stageKey='musing';
   sun=HG.createSun({radius:900});core=HG.createHourglassCore({height:180});
   sphere=HG.createSphere({stage:'musing',id:'clinic',radius:940});

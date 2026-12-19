@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hourglass · Ship review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a0c10;color:#d6e7f3;font:14px Inter,system-ui,sans-serif}
+canvas{display:block}header,footer{position:fixed;left:3vw;right:3vw;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{top:3vh}footer{bottom:2vh;background:#080e16cf;padding:8px 12px;width:fit-content;border-radius:6px}strong{font:600 15px "Space Grotesk",sans-serif;letter-spacing:.21em;color:#e2b764}
+button,select{background:#0a101ae6;border:1px solid #8fa6bd66;color:inherit;font:inherit;border-radius:4px;padding:7px 11px;cursor:pointer}
+button:hover,button[aria-pressed=true]{border-color:#e2b764;color:#ffe4a7}
+label{display:flex;align-items:center;gap:10px}input{accent-color:#e2b764;width:110px}
+#readout{margin-left:auto;font:12px monospace;letter-spacing:.1em}
+#labels{position:fixed;top:71%;left:0;width:100%;display:flex;justify-content:space-around;text-align:center;font:13px monospace;letter-spacing:.12em}
+#labels span{width:25%;text-shadow:0 1px 4px black}
+[hidden]{display:none!important}
+</style>
+<header><strong>HOURGLASS</strong><nav></nav><span id="readout"></span></header>
+<div id="labels" hidden><span>CURSOR · 40 PX</span><span>CURSOR · ENLARGED</span><span>MEDIUM</span><span>CLOSE</span></div>
+<footer><label>LOD <select id="lod"><option>auto</option><option>close</option><option>medium</option><option>cursor</option></select></label>
+<label>Thrust<input id="thrust" type="range" value="21"></label>
+<label>Bank<input id="bank" type="range" min="-45" max="45" value="0"></label>
+<label>Pass<input id="pass" type="range" value="0"></label>
+<label>Glance<input id="glance" type="range" min="-40" max="40" value="0"></label>
+<label>Hold<input id="hold" type="range" value="0"></label></footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="hourglass-assets.js"></script>
+<script>
+(()=>{
+const $=s=>document.querySelector(s),T=THREE,scene=new T.Scene(),renderer=new T.WebGLRenderer({antialias:true});
+document.body.append(renderer.domElement);
+const cam=new T.PerspectiveCamera(60,1,.04,140000),ortho=new T.OrthographicCamera();
+const ship=HG.createShip(),sun=HG.createSun({radius:730}),space=HG.createSpace(renderer,scene,{quality:'medium'});
+const chase=HG.createChaseCamera(ship,cam),aim=HG.createChaseReticle(),visor=HG.createVisor();
+scene.add(ship,sun);
+const samples=['cursor','cursor','medium','close'].map(l=>{
+  const s=HG.createShip();s.setLOD(l);scene.add(s);return s;
+});
+visor.setReticle(true);visor.setLocation(['Hobbies','Cooking','Dhoop']);
+const poses={Chase:null,Rear:[0,-2.35,.31],Quarter:[2.04,-2.27,1.37],Front:[1.52,2.22,1.06],
+  Side:[2.72,0,.32],Top:[0,0,2.86],Pass:null,Visor:null,Levels:null};
+let mode,previous=performance.now();
+function view(name){
+  mode=name;
+  for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-pressed',b.textContent===name);
+  $('#pass').value=name==='Pass'?51:name==='Visor'?100:0;
+  $('#labels').hidden=name!=='Levels';
+  $('#lod').disabled=name==='Levels';
+  aim.setPosition(innerWidth/2,innerHeight*.46);
+}
+for(const name in poses){
+  const b=document.createElement('button');b.textContent=name;b.onclick=()=>view(name);$('nav').append(b);
+}
+$('#pass').oninput=()=>{const t=$('#pass').value;view('Pass');$('#pass').value=t;};
+addEventListener('pointermove',e=>aim.setPosition(e.clientX,e.clientY));
+function resize(){
+  renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
+  ortho.left=-innerWidth/2;ortho.right=innerWidth/2;ortho.top=innerHeight/2;ortho.bottom=-innerHeight/2;
+  ortho.near=.1;ortho.far=140000;ortho.position.z=1800;ortho.updateProjectionMatrix();
+  aim.setPosition(innerWidth/2,innerHeight*.46);
+}
+addEventListener('resize',resize);resize();view(location.hash.slice(1) in poses?location.hash.slice(1):'Chase');
+function frame(now){
+  const dt=Math.min(.05,(now-previous)/1000);previous=now;
+  const levels=mode==='Levels',pose=poses[mode],camera=levels?ortho:cam,t=+$('#pass').value/100;
+  const following=!levels&&!pose;
+  sun.position.set(-5200,10500,2550);sun.visible=!levels;
+  ship.rotation.z=following?-1.14:0;
+  if(following)sun.position.applyQuaternion(ship.quaternion);
+  if(pose)sun.position.set(-8700,-2800,5100);
+  ship.visible=!levels;ship.setLOD($('#lod').value);ship.setBank(+$('#bank').value*Math.PI/180);
+  ship.setThrust(+$('#thrust').value/100);ship.setTransition(t);
+  chase.setEnabled(following);
+  if(pose){
+    cam.position.set(...pose);cam.up.set(0,0,1);if(mode==='Top')cam.up.set(0,1,0);
+    cam.lookAt(0,0,0);cam.fov=60;cam.updateProjectionMatrix();
+  }
+  chase.update(dt);
+  camera.updateMatrixWorld();
+  samples.forEach((s,i)=>{
+    s.visible=levels;
+    if(!levels)return;
+    s.position.x=(i-1.5)*innerWidth/4;
+    s.scale.setScalar((i?Math.min(innerWidth*.22,innerHeight*.38):40)/2.31);
+    s.setThrust(+$('#thrust').value/100);s.update(dt);
+  });
+  aim.show(following&&t<.1);
+  visor.setPower(t===1?1:0);visor.setGlance(+$('#glance').value*Math.PI/180);visor.setHold(+$('#hold').value/100);
+  visor.update(dt);space.update(dt,camera);sun.update(dt,camera);ship.update(dt,camera,innerHeight);
+  $('#readout').textContent=levels?'LOD COMPARISON':ship.currentLOD.toUpperCase()+'  /  '+mode.toUpperCase();
+  renderer.render(scene,camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</html>
